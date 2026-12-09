@@ -12,6 +12,18 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- `styx report` renders one engagement as a Markdown document from engagement state plus the
+  engagement file's rules of engagement, and nothing else — never the audit trail. The document has
+  a fixed section order: authority as declared, the boundary paragraph naming the audit trail for
+  everything state cannot claim, the reportable findings in the export's own predicate and sort
+  order, access obtained, credentials held as their non-secret envelope, routes taken derived from
+  `EXPLOITED_VIA` / `PIVOT_TO` / `ADMIN_OF` / `VALID_FOR` edges, and the omissions the document did
+  not carry. A credential secret is never rendered. No wall clock: the header states the state's
+  revision, so two renders of one snapshot are byte-identical. The command resolves the one
+  discovered engagement file (refusing on zero or several, with `--engagement` as the override),
+  reflects the gate's own `engagement.Load` validation, reads the store without taking its write
+  lock, and writes `.styx/report/<engagement>.md` (or `--out`) atomically, replacing the previous
+  report. Exit `0`/`1`/`2`, one receipt on stderr, nothing on stdout. (#164)
 - `--scope-mode diff` / `--diff-base <ref>` narrow a non-interactive run to the targets a change
   actually declares, intersected with the engagement's pool — a diff can only ever remove targets,
   never add one. A changed file is a declaration only when its extension is `.json`/`.yaml`/`.yml`

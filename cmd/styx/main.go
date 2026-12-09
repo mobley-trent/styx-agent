@@ -67,6 +67,11 @@ Flags:
   --help, -h            Show this help
 
 Commands:
+  report                Generate the engagement report: one Markdown document
+                        over engagement state and the engagement file
+                        (docs/reports-and-viewer.md); writes
+                        .styx/report/<engagement>.md
+                        Usage: styx report [--engagement <path>] [--out <path>]
   update                Print the latest release and the upgrade command for
                         the detected install source (no self-updater)
 
@@ -110,6 +115,9 @@ func writeOut(w io.Writer, s string) {
 // code out. It parses flags and either prints something terminal (help,
 // version, an error) or launches the harness.
 func run(argv []string, version string) (stdout, stderr string, exitCode int) {
+	if len(argv) > 1 && argv[1] == "report" {
+		return runReport(context.Background(), argv[2:])
+	}
 	opts, err := parseArgs(argv[1:])
 	if err != nil {
 		return "", fmt.Sprintf("styx: %v\n\n%s\n", err, usage), 2
@@ -156,6 +164,67 @@ func run(argv []string, version string) (stdout, stderr string, exitCode int) {
 		return "", fmt.Sprintf("styx: %v\n", err), 1
 	}
 	return "", "", 0
+}
+
+// reportArgs is the parsed `styx report` command line (§5.1).
+type reportArgs struct {
+	engagement string
+	out        string
+	help       bool
+}
+
+// runReport implements `styx report` (§5): one document over an engagement,
+// exit 0 written, 1 any failure, 2 usage, and nothing on stdout.
+func runReport(ctx context.Context, args []string) (stdout, stderr string, exitCode int) {
+	rep, err := parseReportArgs(args)
+	if err != nil {
+		return "", fmt.Sprintf("styx: %v\n\n%s\n", err, usage), 2
+	}
+	if rep.help {
+		return usage, "", 0
+	}
+	receipt, err := app.Report(ctx, app.ReportOptions{
+		Engagement: rep.engagement,
+		Out:        rep.out,
+	})
+	if err != nil {
+		return "", fmt.Sprintf("styx: %v\n", err), 1
+	}
+	return "", receipt + "\n", 0
+}
+
+// parseReportArgs parses the report command's flags. Anything else is a usage
+// error: a stray argument must never be read as an engagement.
+func parseReportArgs(args []string) (reportArgs, error) {
+	var rep reportArgs
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, inline, hasInline := strings.Cut(arg, "=")
+		var target *string
+		switch name {
+		case "--help", "-h":
+			rep.help = true
+			continue
+		case "--engagement":
+			target = &rep.engagement
+		case "--out":
+			target = &rep.out
+		default:
+			return rep, fmt.Errorf("unknown flag or command %q", arg)
+		}
+		if hasInline {
+			*target = inline
+			continue
+		}
+		if i+1 >= len(args) {
+			return rep, fmt.Errorf("flag %s needs a value", name)
+		}
+		i++
+		*target = args[i]
+	}
+	rep.engagement = strings.TrimSpace(rep.engagement)
+	rep.out = strings.TrimSpace(rep.out)
+	return rep, nil
 }
 
 // runUpdate implements `styx update` (§12.3): compare the running version with

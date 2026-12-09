@@ -74,6 +74,48 @@ func Reportable(f engagementstate.Finding) bool {
 	return false
 }
 
+// ResolvedFinding is one reportable finding as the report renders it: the
+// finding with its affected endpoints resolved, in the export's §4 order.
+type ResolvedFinding struct {
+	// Finding is the reportable finding.
+	Finding engagementstate.Finding
+	// Affected are its endpoints resolved to coordinates, in affected order.
+	// An unresolvable ref prints as "<ref> (unresolved)".
+	Affected []string
+	// Unresolved are the raw refs that did not resolve.
+	Unresolved []string
+}
+
+// ReportableResolved returns the snapshot's reportable findings in the export's
+// §4 order, each with its affected endpoints resolved. The report reads this so
+// the two renderings share one predicate and one order (docs/reports-and-viewer.md
+// §3.3).
+func ReportableResolved(snap engagementstate.Snapshot) []ResolvedFinding {
+	rows := make([]rendered, 0, len(snap.Findings))
+	for _, f := range snap.Findings {
+		if !Reportable(f) {
+			continue
+		}
+		rows = append(rows, resolve(snap, f))
+	}
+	sortRows(rows)
+
+	out := make([]ResolvedFinding, 0, len(rows))
+	for _, r := range rows {
+		resolved := ResolvedFinding{Finding: r.finding}
+		for _, ep := range r.endpoints {
+			if ep.Kind == "unknown" {
+				resolved.Unresolved = append(resolved.Unresolved, ep.Ref)
+				resolved.Affected = append(resolved.Affected, ep.Ref+" (unresolved)")
+				continue
+			}
+			resolved.Affected = append(resolved.Affected, ep.url())
+		}
+		out = append(out, resolved)
+	}
+	return out
+}
+
 // Gated reports whether a finding may fail a severity gate: reportable but not
 // risk_accepted (§2, docs/headless-ci.md §8.2). Risk someone consciously took
 // is exported and never gated.
