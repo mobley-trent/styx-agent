@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/mobley-trent/styx-agent/internal/transcript"
 )
 
 // CommandInfo is one entry in the harness command registry as the TUI draws
@@ -237,7 +239,7 @@ func (m *Model) menuBlock() []string {
 			marker = "› "
 		}
 		row := fmt.Sprintf("%s%-*s  %s", marker, width, info.Usage, info.Description)
-		row = truncate(row, m.width)
+		row = transcript.Truncate(row, m.width)
 		if i == m.menu.cursor {
 			out = append(out, m.styles.cardKey.Render(row))
 			continue

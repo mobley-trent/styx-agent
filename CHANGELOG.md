@@ -101,6 +101,12 @@ file — is documented in [RELEASING.md](RELEASING.md).
   session, `/mode safe` and session end stop the listener and flush the segment, and lifecycle, CA
   creation and installation, and scope denials are audit decisions. (#156)
 
+### Changed
+
+- The TUI's committed transcript is now rendered by the new `internal/transcript` package, which
+  the coming local run viewer reuses, so a replayed session prints exactly what the TUI printed live.
+  Styling is injected: the TUI passes its theme, a pipe passes a plain style with no ANSI. No output
+  change for the shipped TUI, which a golden test pins. (#163)
 ## [v0.3.0] - 2026-11-12
 
 ### Changed

@@ -1,0 +1,24 @@
+{"time":"2026-10-30T10:00:00Z","kind":"user","text":"What is listening on the host?"}
+{"time":"2026-10-30T10:00:04Z","kind":"assistant","reasoning":"Check the open ports before guessing at services.","text":"Let me look at the open ports."}
+{"time":"2026-10-30T10:00:05Z","kind":"tool_call","tool":"read_file","call_id":"call_1","params":{"path":"scan.txt"},"verdict":"allow","reason":"rule-match"}
+{"time":"2026-10-30T10:00:06Z","kind":"tool_result","tool":"read_file","call_id":"call_1","result":"22/tcp open ssh\n80/tcp open http\n"}
+{"time":"2026-10-30T10:00:07Z","kind":"assistant","text":"Ports 22 and 80 are open."}
+{"time":"2026-10-30T10:00:08Z","kind":"assistant","text":"## Findings\n\n- port 22 runs **OpenSSH**\n- port 80 runs `nginx`\n"}
+{"time":"2026-10-30T10:00:09Z","kind":"diff","tool":"write_file","path":"notes.md","diff":{"path":"notes.md","lines":[{"op":"-","text":"port 22 closed","old":1},{"op":"+","text":"port 22 open","new":1},{"op":" ","text":"---"}],"added":1,"removed":1}}
+{"time":"2026-10-30T10:00:10Z","kind":"plan","steps":[{"tool":"write_file","params":{"path":"notes.md"}},{"tool":"read_file"}]}
+{"time":"2026-10-30T10:00:11Z","kind":"state_digest","text":"engagement state — revision 4\nhosts 1 · services 2\nfindings 1 (1 open, 1 unverified)"}
+{"time":"2026-10-30T10:00:12Z","kind":"engagement","engagement":"acme-q4"}
+{"time":"2026-10-30T10:00:13Z","kind":"isolation","isolation":"degraded-isolation","detail":"degraded isolation: firewall unavailable"}
+{"time":"2026-10-30T10:00:14Z","kind":"mcp","server":"nmap","status":"ready","detail":"2 tool(s)"}
+{"time":"2026-10-30T10:00:15Z","kind":"mcp","server":"ghidra","status":"failed","detail":"executable not found"}
+{"time":"2026-10-30T10:00:16Z","kind":"mcp","server":"nmap","status":"closed"}
+{"time":"2026-10-30T10:00:17Z","kind":"usage","prompt_tokens":120,"completion_tokens":24,"model":"deepseek-flash"}
+{"time":"2026-10-30T10:00:18Z","kind":"subagent","subagent":"recon","run_id":"r1","detail":"start","text":"Fingerprint the host"}
+{"time":"2026-10-30T10:00:19Z","kind":"tool_call","subagent":"recon","run_id":"r1","tool":"bash","params":{"command":"ssh -V"},"verdict":"allow"}
+{"time":"2026-10-30T10:00:20Z","kind":"tool_result","subagent":"recon","run_id":"r1","tool":"bash","result":"OpenSSH_8.9p1"}
+{"time":"2026-10-30T10:00:21Z","kind":"assistant","subagent":"recon","run_id":"r1","reasoning":"The banner names the version.","text":"The host runs OpenSSH 8.9."}
+{"time":"2026-10-30T10:00:22Z","kind":"subagent","subagent":"recon","run_id":"r1","detail":"report","text":"Recon complete: OpenSSH 8.9 on port 22."}
+{"time":"2026-10-30T10:00:23Z","kind":"tool_result","tool":"nmap_scan","failure":"nmap is not installed"}
+{"time":"2026-10-30T10:00:24Z","kind":"compaction","detail":"context 87% → 41%: evicted 2 tool result(s)"}
+{"time":"2026-10-30T10:00:25Z","kind":"update","detail":"v1.4.0 available"}
+{"time":"2026-10-30T10:00:26Z","kind":"error","failure":"turn interrupted"}
