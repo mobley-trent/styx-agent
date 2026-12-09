@@ -13,6 +13,7 @@ import (
 
 	"github.com/mobley-trent/styx-agent/internal/diff"
 	"github.com/mobley-trent/styx-agent/internal/sessions"
+	"github.com/mobley-trent/styx-agent/internal/transcript"
 )
 
 // harness wires a Model with recording callbacks.
@@ -128,7 +129,7 @@ func (h *harness) printedText() string { return strings.Join(h.printed, "\n") }
 // plainPrinted is the committed transcript without styling, for tests that
 // assert on content: a rendered answer is split by style sequences between
 // words, so a phrase is only contiguous once those are stripped.
-func (h *harness) plainPrinted() string { return stripANSI(h.printedText()) }
+func (h *harness) plainPrinted() string { return transcript.StripANSI(h.printedText()) }
 
 func TestStreamRendersModelOutput(t *testing.T) {
 	h := newHarness(t)
@@ -187,7 +188,7 @@ func TestReasoningStreamsDimmedAndCommits(t *testing.T) {
 	h.update(EventMsg{Event: sessions.Event{Kind: sessions.KindReasoningDelta, Text: "ing options."}})
 
 	live := h.view()
-	if !strings.Contains(stripANSI(live), "Weighing options.") {
+	if !strings.Contains(transcript.StripANSI(live), "Weighing options.") {
 		t.Fatalf("reasoning does not stream in the live region:\n%s", live)
 	}
 	dim := h.model.styles.reasoning.Render("Weighing options.")
@@ -286,15 +287,15 @@ func TestSubagentReasoningPrintsDimmedInItsBlock(t *testing.T) {
 		Reasoning: "The build fails on a missing import.",
 		Text:      "Import added; the build passes.",
 	}})
-	blk := h.model.subagents["coder"]
+	blk := h.model.stream.Block("coder")
 	if blk == nil {
 		t.Fatal("no live block for the run")
 	}
-	if got := strings.Join(blk.lines, "\n"); !strings.Contains(got, h.model.styles.reasoning.Render("The build fails on a missing import.")) {
-		t.Errorf("subagent reasoning is missing or undimmed in the block:\n%v", blk.lines)
+	if got := strings.Join(blk.Lines, "\n"); !strings.Contains(got, h.model.styles.reasoning.Render("The build fails on a missing import.")) {
+		t.Errorf("subagent reasoning is missing or undimmed in the block:\n%v", blk.Lines)
 	}
-	if !strings.Contains(blk.preview, "Import added; the build passes.") {
-		t.Errorf("block preview = %q, want the answer's first line", blk.preview)
+	if !strings.Contains(blk.Preview, "Import added; the build passes.") {
+		t.Errorf("block preview = %q, want the answer's first line", blk.Preview)
 	}
 }
 
@@ -680,17 +681,17 @@ func TestToolResultPrintsInFull(t *testing.T) {
 // flood the scrollback, while the session log keeps the whole event.
 func TestPathologicalToolResultElides(t *testing.T) {
 	h := newHarness(t)
-	body := make([]string, 0, printLineCap+50)
-	for i := 0; i < printLineCap+50; i++ {
+	body := make([]string, 0, transcript.PrintLineCap+50)
+	for i := 0; i < transcript.PrintLineCap+50; i++ {
 		body = append(body, "flood line")
 	}
 	h.update(EventMsg{Event: sessions.Event{Kind: sessions.KindToolResult, Result: strings.Join(body, "\n")}})
 
 	printed := h.plainPrinted()
-	if got := strings.Count(printed, "flood line"); got != printLineCap {
-		t.Errorf("printed %d lines, want the %d-line safety cap", got, printLineCap)
+	if got := strings.Count(printed, "flood line"); got != transcript.PrintLineCap {
+		t.Errorf("printed %d lines, want the %d-line safety cap", got, transcript.PrintLineCap)
 	}
-	want := fmt.Sprintf("elided 50 of %d lines", printLineCap+50)
+	want := fmt.Sprintf("elided 50 of %d lines", transcript.PrintLineCap+50)
 	if !strings.Contains(printed, want) || !strings.Contains(printed, "session log") {
 		t.Errorf("elided output carries no marker naming the elision and where to find it")
 	}
@@ -700,15 +701,15 @@ func TestPathologicalToolResultElides(t *testing.T) {
 // scrollback, so the byte cap elides too.
 func TestPathologicalToolResultElidesBySize(t *testing.T) {
 	h := newHarness(t)
-	line := strings.Repeat("x", printByteCap/2)
+	line := strings.Repeat("x", transcript.PrintByteCap/2)
 	h.update(EventMsg{Event: sessions.Event{Kind: sessions.KindToolResult, Result: strings.Join([]string{line, line, line}, "\n")}})
 
 	printed := h.plainPrinted()
 	if !strings.Contains(printed, "elided 2 of 3 lines") {
 		t.Errorf("an over-size result did not elide behind a marker")
 	}
-	if got := strings.Count(printed, "x"); got > printByteCap {
-		t.Errorf("printed %d bytes, want at most the %d-byte safety cap", got, printByteCap)
+	if got := strings.Count(printed, "x"); got > transcript.PrintByteCap {
+		t.Errorf("printed %d bytes, want at most the %d-byte safety cap", got, transcript.PrintByteCap)
 	}
 }
 
@@ -836,7 +837,7 @@ func TestLiveSubagentBlockShowsOnlyItsTail(t *testing.T) {
 	h.update(tea.KeyPressMsg{Code: tea.KeyTab})
 
 	got := h.view()
-	if !strings.Contains(got, fmt.Sprintf("%d earlier lines", 30-liveTranscriptLines)) {
+	if !strings.Contains(got, fmt.Sprintf("%d earlier lines", 30-transcript.LiveTranscriptLines)) {
 		t.Errorf("live region does not mark the transcript it trimmed:\n%s", got)
 	}
 	if !strings.Contains(got, fmt.Sprintf("transcript line %02d", 29)) {
@@ -863,16 +864,16 @@ func TestSubagentBlocksSeparateSameRoleRuns(t *testing.T) {
 	}})
 
 	// Each run's transcript holds only its own events.
-	b1 := h.model.subagents["coder-1"]
-	b2 := h.model.subagents["coder-2"]
+	b1 := h.model.stream.Block("coder-1")
+	b2 := h.model.stream.Block("coder-2")
 	if b1 == nil || b2 == nil {
-		t.Fatalf("blocks = %v, want one per run", h.model.subagents)
+		t.Fatalf("blocks = %v, want one per run", h.model.stream.Blocks())
 	}
-	if len(b1.lines) != 1 || b1.lines[0] != "first-output" {
-		t.Errorf("run coder-1 transcript = %v, want only its own output", b1.lines)
+	if len(b1.Lines) != 1 || b1.Lines[0] != "first-output" {
+		t.Errorf("run coder-1 transcript = %v, want only its own output", b1.Lines)
 	}
-	if len(b2.lines) != 1 || b2.lines[0] != "second-output" {
-		t.Errorf("run coder-2 transcript = %v, want only its own output", b2.lines)
+	if len(b2.Lines) != 1 || b2.Lines[0] != "second-output" {
+		t.Errorf("run coder-2 transcript = %v, want only its own output", b2.Lines)
 	}
 }
 

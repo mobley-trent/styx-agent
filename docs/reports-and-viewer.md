@@ -324,7 +324,7 @@ above stands, and a run is printed by the same renderer as the transcript it cam
 
 ## 7. One renderer, two front ends
 
-The TUI renders with `Model.apply` — model-bound, folding subagent blocks, writing into the live
+The TUI rendered with `Model.apply` — model-bound, folding subagent blocks, writing into the live
 region ADR-0001 defines. The viewer needs the *committed* half of that path and none of the live
 region. Duplicating it would let the live transcript and a replayed one drift, which is the "nothing
 renders that isn't also persisted" invariant failing in reverse: a record that reads differently

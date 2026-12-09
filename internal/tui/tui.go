@@ -14,30 +14,16 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"github.com/mobley-trent/styx-agent/internal/diff"
 	"github.com/mobley-trent/styx-agent/internal/sessions"
+	"github.com/mobley-trent/styx-agent/internal/transcript"
 )
 
 const (
-	// printLineCap and printByteCap are the safety cap on detail committed to
-	// scrollback — tool results, diffs, and subagent transcripts. Detail prints
-	// in full, so the terminal is the pager; the cap is generous and exists only
-	// so one pathological output (a multi-megabyte read, say) cannot flood the
-	// scrollback. Past the cap the detail elides behind a marker, and the
-	// session JSONL still holds the whole event (docs/tui-parity.md,
-	// "scrollback is the pager").
-	printLineCap = 2000
-	printByteCap = 256 << 10
-	// liveTranscriptLines is the most transcript lines a still-live subagent
-	// block renders in the live region. The live region is fixed and shallow,
-	// so it shows the run's recent tail; the run's full transcript prints to
-	// scrollback when it finishes.
-	liveTranscriptLines = 12
 	// liveReasoningLines is the most lines of streaming reasoning the live
 	// region shows. Reasoning follows the same rule as a subagent block: the
 	// fixed region shows the recent tail, and the whole block prints to
@@ -51,13 +37,6 @@ const (
 	// the first WindowSizeMsg arrives.
 	defaultWidth  = 80
 	defaultHeight = 24
-	// subagentIndent is how far a subagent block's lines are indented in the
-	// transcript. Its assistant text wraps to the width that leaves.
-	subagentIndent = 4
-	// dispatchToolName is the delegation tool. Its result is the subagent
-	// block's report, so the main stream skips the duplicate result line
-	// (§4.2).
-	dispatchToolName = "dispatch_subagent"
 )
 
 // spinnerInterval is how fast a running subagent's spinner advances.
@@ -229,80 +208,43 @@ type PromptMsg struct {
 // busy flag, for instance.
 type RefreshMsg struct{}
 
-// subagentBlock is one subagent run as the stream renders it (§9.5): a header
-// with a spinner and live preview while running, collapsible to the run's full
-// transcript and report. It is a view over the persisted subagent events — it
-// holds no state the session JSONL does not also hold.
-type subagentBlock struct {
-	runID    string
-	role     string
-	running  bool
-	expanded bool
-	frame    int
-	preview  string
-	lines    []string
-	report   string
-	failure  string
+// transcriptStyle adapts the TUI's theme to the shared transcript renderer
+// (docs/reports-and-viewer.md §7): the theme supplies the styling, the cached
+// markdown renderer formats answers, and the transcript package owns the line
+// layout both front ends print.
+type transcriptStyle struct {
+	th theme
+	md *markdownRenderer
 }
 
-// toggle flips the block between collapsed and expanded.
-func (b *subagentBlock) toggle() { b.expanded = !b.expanded }
+// Answer renders an assistant answer as terminal markdown.
+func (s transcriptStyle) Answer(text string, width int) string { return s.md.render(text, s.th, width) }
 
-// render flattens the block for the live region: a header always, and while
-// the run is live, the transcript tail plus the report when expanded.
-func (b *subagentBlock) render(th theme) []string { return b.flatten(th, b.expanded, true) }
+// Reasoning renders one reasoning block, every line dimmed.
+func (s transcriptStyle) Reasoning(text string) string { return renderReasoning(s.th, text) }
 
-// committed flattens the finished block for scrollback: the header, the run's
-// full transcript under the safety cap, and its report. Detail is reached by
-// printing more, not by toggling, so a committed block always prints expanded
-// and its printed form is final (ADR-0001; spec "scrollback is the pager").
-func (b *subagentBlock) committed(th theme) []string { return b.flatten(th, true, false) }
+// Tool renders one tool-call line.
+func (s transcriptStyle) Tool(line string) string { return s.th.tool.Render(line) }
 
-// flatten lays the block out as transcript lines. live selects the live
-// region's bounded tail; a committed block prints the full transcript instead.
-func (b *subagentBlock) flatten(th theme, expanded, live bool) []string {
-	marker, status := "▸", "done"
-	if expanded {
-		marker = "▾"
-	}
-	if b.running {
-		status = spinnerFrames[b.frame%len(spinnerFrames)] + " running"
-	}
-	header := fmt.Sprintf("%s subagent %s · %s", marker, b.role, status)
-	if b.preview != "" {
-		header += " · " + b.preview
-	}
-	out := []string{header}
-	if !expanded {
-		return out
-	}
-	indent := strings.Repeat(" ", subagentIndent)
-	lines := b.lines
-	if live {
-		// A live block only ever shows its recent activity in the fixed region;
-		// the whole transcript is what committing prints.
-		if len(lines) > liveTranscriptLines {
-			out = append(out, indent+th.card.Render(fmt.Sprintf("… %d earlier lines", len(lines)-liveTranscriptLines)))
-			lines = lines[len(lines)-liveTranscriptLines:]
-		}
-	} else {
-		lines = elidedLines(lines)
-	}
-	for _, ln := range lines {
-		out = append(out, indent+ln)
-	}
-	if b.failure != "" {
-		out = append(out, indent+th.fail.Render("✗ "+b.failure))
-		return out
-	}
-	if b.report != "" {
-		out = append(out, indent+th.card.Render("─ report ─"))
-		for _, ln := range strings.Split(strings.TrimRight(b.report, "\n"), "\n") {
-			out = append(out, indent+ln)
-		}
-	}
-	return out
+// Fail renders one failure line.
+func (s transcriptStyle) Fail(line string) string { return s.th.fail.Render(line) }
+
+// Card renders one muted note line.
+func (s transcriptStyle) Card(line string) string { return s.th.card.Render(line) }
+
+// Banner renders one operation line.
+func (s transcriptStyle) Banner(line string) string { return s.th.banner.Render(line) }
+
+// DiffHeader renders a diff's or plan's header line.
+func (s transcriptStyle) DiffHeader(line string) string { return s.th.diffHeader.Render(line) }
+
+// DiffLine renders one diff line with its marker and styling.
+func (s transcriptStyle) DiffLine(op diff.Op, text string) string {
+	return renderDiffLine(s.th, diff.Line{Op: op, Text: text})
 }
+
+// Visible strips styling, so a one-line preview never carries a sequence.
+func (s transcriptStyle) Visible(text string) string { return transcript.StripANSI(text) }
 
 // Model is the thin chat-stream model.
 type Model struct {
@@ -313,15 +255,11 @@ type Model struct {
 	styles theme
 	dark   bool
 
-	// pending holds rendered transcript lines that are committed but not yet
-	// printed to the terminal's scrollback; flush drains it.
-	pending []string
-	partial string
-	// reasoning accumulates the in-flight turn's streamed reasoning_content. It
-	// renders dimmed in the live region and commits to the scrollback ahead of
-	// the answer it explains (docs/tui-parity.md, "Cheap win · Reasoning
-	// display").
-	reasoning string
+	// stream renders persisted events into transcript lines and holds the live
+	// partial answer and subagent blocks. The TUI keeps only the live region;
+	// everything committed goes through this one writer, which is also what a
+	// replayed session uses (docs/reports-and-viewer.md §7).
+	stream *transcript.Writer
 	// markdown renders committed assistant answers as formatted markdown,
 	// cached per theme and width (docs/tui-parity.md §3).
 	markdown markdownRenderer
@@ -340,12 +278,6 @@ type Model struct {
 	prompt *Prompt
 	reply  func(string)
 
-	// subagents maps a run key to its block, so a run's inner events fold into
-	// the block its start event opened.
-	subagents map[string]*subagentBlock
-	// order lists the still-live blocks' run keys in start order, so the live
-	// region renders them deterministically.
-	order []string
 	// print writes committed transcript lines above the live region. It is the
 	// terminal seam: production installs tea.Println, tests capture the lines.
 	print func(lines ...string) tea.Cmd
@@ -366,14 +298,15 @@ func New(cfg Config) *Model {
 		height: defaultHeight,
 		// The dark theme is the default until the terminal answers the
 		// background-color query or a /theme preference overrides it.
-		termDark:  true,
-		dark:      true,
-		styles:    themeFor(true),
-		subagents: map[string]*subagentBlock{},
-		print:     func(lines ...string) tea.Cmd { return tea.Println(strings.Join(lines, "\n")) },
+		termDark: true,
+		dark:     true,
+		styles:   themeFor(true),
+		print:    func(lines ...string) tea.Cmd { return tea.Println(strings.Join(lines, "\n")) },
 	}
 	m.editor = newInputEditor(m.styles)
 	m.editor.setWidth(m.width)
+	m.stream = transcript.New(m.transcriptStyle())
+	m.stream.Width = m.width
 	m.syncTheme()
 	return m
 }
@@ -391,6 +324,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.editor.setWidth(m.width)
+		m.stream.Width = m.width
 		if m.picker != nil {
 			m.picker.setSize(m.width, m.pickerHeight(m.picker.rows()))
 		}
@@ -413,15 +347,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshMenu()
 		return m, cmd
 	case EventMsg:
-		m.apply(msg.Event)
+		m.stream.Apply(msg.Event)
 		return m, tea.Batch(m.flush(), m.spin())
 	case PromptMsg:
 		m.prompt = &msg.Prompt
 		m.reply = msg.Reply
 	case spinnerMsg:
-		for _, b := range m.subagents {
-			if b.running {
-				b.frame++
+		for _, b := range m.stream.Blocks() {
+			if b.Running {
+				b.Frame++
 			}
 		}
 		if m.hasRunningSubagent() {
@@ -449,8 +383,8 @@ func (m *Model) spin() tea.Cmd {
 
 // hasRunningSubagent reports whether any block is still running.
 func (m *Model) hasRunningSubagent() bool {
-	for _, b := range m.subagents {
-		if b.running {
+	for _, b := range m.stream.Blocks() {
+		if b.Running {
 			return true
 		}
 	}
@@ -569,10 +503,7 @@ func (m *Model) submit() tea.Cmd {
 		// /clear forgets the model context and any live content, but never the
 		// scrollback: committed lines are immutable (ADR-0001). The app drops
 		// the conversation; the live region drops what it held (§9.4).
-		m.partial = ""
-		m.reasoning = ""
-		m.subagents = map[string]*subagentBlock{}
-		m.order = nil
+		m.stream.Reset()
 		if m.cfg.Clear != nil {
 			m.cfg.Clear()
 		}
@@ -682,7 +613,7 @@ func (m *Model) promptBlock() []string {
 	if p.Kind == PromptPlan {
 		lines = append(lines, m.styles.card.Render(fmt.Sprintf("╭─ plan approval (%d step(s))", len(p.Steps))))
 		for _, step := range p.Steps {
-			lines = append(lines, "│ · "+step.Tool+" "+compactJSON(step.Params))
+			lines = append(lines, "│ · "+step.Tool+" "+transcript.CompactJSON(step.Params))
 		}
 		lines = append(lines, "│ "+
 			m.styles.cardKey.Render("y")+" approve   "+
@@ -736,7 +667,7 @@ func (m *Model) promptBlock() []string {
 		header += " (" + risk + ")"
 	}
 	lines = append(lines, m.styles.card.Render(header))
-	lines = append(lines, "│ params: "+compactJSON(p.Params))
+	lines = append(lines, "│ params: "+transcript.CompactJSON(p.Params))
 	lines = append(lines, "│ "+
 		m.styles.cardKey.Render("y")+" allow-once   "+
 		m.styles.cardKey.Render("a")+" allow-session   "+
@@ -803,12 +734,12 @@ func (m *Model) View() tea.View {
 	// Still-running subagent blocks are the only transcript content that is
 	// still mutable (their spinner animates and Tab can expand them), so they
 	// live in the live region until their run finishes and prints.
-	for _, key := range m.order {
-		blk := m.subagents[key]
-		if blk == nil {
-			continue
+	for _, blk := range m.stream.Blocks() {
+		status := "done"
+		if blk.Running {
+			status = spinnerFrames[blk.Frame%len(spinnerFrames)] + " running"
 		}
-		for _, line := range blk.render(m.styles) {
+		for _, line := range blk.Live(m.stream.Style, status) {
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}
@@ -817,8 +748,8 @@ func (m *Model) View() tea.View {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	if m.partial != "" {
-		b.WriteString(strings.TrimRight(m.partial, "\n"))
+	if m.stream.Partial() != "" {
+		b.WriteString(strings.TrimRight(m.stream.Partial(), "\n"))
 		b.WriteByte('\n')
 	}
 	for _, line := range m.promptBlock() {
@@ -840,10 +771,11 @@ func (m *Model) View() tea.View {
 // and bounded to its recent tail, because the region is fixed and shallow. The
 // whole block prints to the scrollback when the turn commits it (ADR-0001).
 func (m *Model) reasoningBlock() []string {
-	if strings.TrimSpace(m.reasoning) == "" {
+	reasoning := m.stream.Reasoning()
+	if strings.TrimSpace(reasoning) == "" {
 		return nil
 	}
-	lines := strings.Split(strings.TrimRight(m.reasoning, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(reasoning, "\n"), "\n")
 	if len(lines) > liveReasoningLines {
 		head := m.styles.card.Render(fmt.Sprintf("… %d earlier reasoning lines", len(lines)-liveReasoningLines))
 		lines = append([]string{head}, lines[len(lines)-liveReasoningLines:]...)
@@ -853,6 +785,11 @@ func (m *Model) reasoningBlock() []string {
 		out = append(out, m.styles.reasoning.Render(ln))
 	}
 	return out
+}
+
+// transcriptStyle is the writer's styling seam for the theme in force.
+func (m *Model) transcriptStyle() transcript.Style {
+	return transcriptStyle{th: m.styles, md: &m.markdown}
 }
 
 // syncTheme applies the theme the operator asked for: a /theme choice when one
@@ -873,6 +810,7 @@ func (m *Model) syncTheme() {
 	m.dark = dark
 	m.styles = themeFor(dark)
 	m.editor.setTheme(m.styles)
+	m.stream.Style = m.transcriptStyle()
 }
 
 // themePreference is the operator's /theme choice, empty for auto.
@@ -942,297 +880,18 @@ func (m *Model) statusLine() string {
 	return m.styles.status.Render(text)
 }
 
-// apply renders one session event onto the stream.
-func (m *Model) apply(ev sessions.Event) {
-	// Subagent lifecycle events open, update, and close a collapsible block;
-	// the run's inner events fold into that block rather than the main stream
-	// (§4.2, §9.5).
-	if ev.Kind == sessions.KindSubagent {
-		m.applySubagent(ev)
-		return
-	}
-	if ev.Subagent != "" {
-		m.applySubagentEvent(ev)
-		return
-	}
-
-	switch ev.Kind {
-	case sessions.KindUser:
-		m.commitPartial()
-		m.append("> " + ev.Text)
-	case sessions.KindTextDelta:
-		m.partial += ev.Text
-	case sessions.KindReasoningDelta:
-		// Reasoning streams dimmed above the answer. The deltas are superseded
-		// by the assembled assistant event's Reasoning, exactly as streamed
-		// text is superseded by its assembled Text.
-		m.reasoning += ev.Text
-	case sessions.KindAssistant:
-		// The assembled message supersedes any deltas already rendered, and it
-		// commits as rendered markdown: the deltas streamed raw above the
-		// prompt, the scrollback holds the formatted answer (§3). Its reasoning
-		// commits first, dimmed, so the scrollback reads thinking-then-answer.
-		m.commitReasoning(ev.Reasoning)
-		m.partial = ""
-		if strings.TrimSpace(ev.Text) != "" {
-			m.append(m.markdown.render(ev.Text, m.styles, m.width))
-		}
-	case sessions.KindToolCall:
-		m.commitPartial()
-		m.append(m.styles.tool.Render("  " + toolCallText(ev)))
-	case sessions.KindToolResult:
-		// The delegation result is the subagent block's report; rendering it
-		// again here would duplicate the run.
-		if ev.Tool == dispatchToolName {
-			return
-		}
-		m.commitPartial()
-		switch {
-		case ev.Failure != "":
-			m.append(m.styles.fail.Render("    " + toolResultText(ev)))
-		case ev.Result == "":
-			m.append("    " + toolResultText(ev))
-		default:
-			m.append(indentLines(toolResultText(ev), "    "))
-		}
-	case sessions.KindDiff:
-		m.commitPartial()
-		if ev.Diff != nil {
-			m.append("  " + m.styles.diffHeader.Render(ev.Diff.Summary()))
-			// A committed diff prints in full: the scrollback is the pager, so
-			// only the safety cap elides a pathological diff.
-			lines := make([]string, 0, len(ev.Diff.Lines))
-			for _, ln := range ev.Diff.Lines {
-				lines = append(lines, "    "+renderDiffLine(m.styles, ln))
-			}
-			m.append(strings.Join(elidedLines(lines), "\n"))
-		} else if ev.Path != "" {
-			m.append("  diff: " + ev.Path)
-		}
-	case sessions.KindPlan:
-		m.commitPartial()
-		m.append("  " + m.styles.diffHeader.Render("plan"))
-		for _, step := range ev.Steps {
-			m.append("    · " + step.Tool + " " + compactJSON(step.Params))
-		}
-	case sessions.KindCompaction:
-		m.append(m.styles.card.Render("… compacted: " + ev.Detail))
-	case sessions.KindStateDigest:
-		// The digest is a harness note about engagement state rather than model
-		// output, so it commits as one dim line: the full view is in the prompt
-		// and the session log, and the scrollback is not the place to reprint
-		// it every time state changes.
-		m.commitPartial()
-		m.append(m.styles.card.Render("◇ " + firstLineText(ev.Text)))
-	case sessions.KindEngagement:
-		m.commitPartial()
-		switch {
-		case ev.Engagement != "":
-			m.append(m.styles.banner.Render("⚑ engagement active: " + ev.Engagement))
-		case ev.Detail != "":
-			m.append(m.styles.banner.Render("⚑ " + ev.Detail))
-		}
-	case sessions.KindIsolation:
-		m.commitPartial()
-		text := ev.Detail
-		if text == "" {
-			text = ev.Isolation
-		}
-		m.append(m.styles.banner.Render("⚑ " + text))
-	case sessions.KindMCP:
-		// MCP connection lifecycle is always visible: a server that failed to
-		// launch, crashed, or disconnected must never be silent (§5.5).
-		m.commitPartial()
-		m.append(mcpLine(m.styles, ev))
-	case sessions.KindUpdate:
-		m.commitPartial()
-		m.append(m.styles.card.Render("↑ " + ev.Detail))
-	case sessions.KindError:
-		m.commitPartial()
-		m.append(m.styles.fail.Render("! " + ev.Failure))
-	}
-}
-
-// mcpLine renders one MCP server lifecycle transition.
-func mcpLine(th theme, ev sessions.Event) string {
-	server := ev.Server
-	if server == "" {
-		server = "server"
-	}
-	switch ev.Status {
-	case "ready":
-		return th.banner.Render("⚑ mcp "+server+": ready") + " (" + ev.Detail + ")"
-	case "failed":
-		return th.fail.Render("! mcp " + server + " unavailable: " + ev.Detail)
-	case "closed":
-		return th.card.Render("  mcp " + server + ": closed")
-	default:
-		return th.card.Render("  mcp " + server + ": " + ev.Status)
-	}
-}
-
-// runKey identifies a run: its unique run id, falling back to the role when a
-// producer set no id.
-func runKey(ev sessions.Event) string {
-	if ev.RunID != "" {
-		return ev.RunID
-	}
-	return ev.Subagent
-}
-
-// applySubagent opens, updates, or closes a subagent run's block.
-func (m *Model) applySubagent(ev sessions.Event) {
-	key := runKey(ev)
-	if ev.Detail == "start" {
-		b := &subagentBlock{runID: key, role: ev.Subagent, running: true}
-		b.preview = firstLineText(ev.Text)
-		m.subagents[key] = b
-		m.order = append(m.order, key)
-		return
-	}
-	b := m.blockFor(key)
-	if b == nil {
-		return
-	}
-	b.running = false
-	switch {
-	case ev.Failure != "":
-		b.failure = ev.Failure
-		b.preview = firstLineText(ev.Failure)
-	case ev.Text != "":
-		// The run's closing text is the block's report: assistant output, so it
-		// prints formatted like any other answer, while the header preview stays
-		// plain text.
-		b.report = m.markdown.render(ev.Text, m.styles, m.width-subagentIndent)
-		b.preview = firstLineText(stripANSI(b.report))
-	}
-	// The run is finished, so its printed form is final: commit the block to
-	// scrollback, full transcript included, and drop it from the live region.
-	// Before this moment Tab can expand it; afterwards the printed lines are
-	// immutable and Tab has nothing left to touch (ADR-0001, spec "scrollback
-	// is the pager").
-	m.append(strings.Join(b.committed(m.styles), "\n"))
-	m.retire(key)
-}
-
-// retire removes a finished block from the live region.
-func (m *Model) retire(key string) {
-	delete(m.subagents, key)
-	for i, k := range m.order {
-		if k == key {
-			m.order = append(m.order[:i], m.order[i+1:]...)
-			return
-		}
-	}
-}
-
-// applySubagentEvent folds one of a run's inner events into its block.
-func (m *Model) applySubagentEvent(ev sessions.Event) {
-	switch ev.Kind {
-	case sessions.KindTextDelta, sessions.KindReasoningDelta:
-		// Deltas are superseded by the assembled assistant event, which for a
-		// run carries both its text and its reasoning.
-		return
-	}
-	b := m.blockFor(runKey(ev))
-	if b == nil {
-		return
-	}
-	var rendered, previewText string
-	switch ev.Kind {
-	case sessions.KindAssistant:
-		// A subagent's answer is assistant output too, so it is formatted the
-		// same way — wrapped inside the block's own indentation — with its
-		// reasoning dimmed above it, as in the main stream. The header preview
-		// stays the answer's first line, not the thinking that preceded it.
-		answer := m.markdown.render(ev.Text, m.styles, m.width-subagentIndent)
-		rendered, previewText = answer, answer
-		if reasoning := strings.TrimSpace(ev.Reasoning); reasoning != "" {
-			rendered = renderReasoning(m.styles, reasoning) + "\n" + answer
-		}
-	case sessions.KindToolCall:
-		rendered = toolCallText(ev)
-	case sessions.KindToolResult:
-		rendered = toolResultText(ev)
-	case sessions.KindDiff:
-		if ev.Diff != nil {
-			rendered = ev.Diff.Summary()
-		}
-	case sessions.KindError:
-		rendered = "! " + ev.Failure
-	}
-	if strings.TrimSpace(stripANSI(rendered)) == "" {
-		return
-	}
-	b.lines = append(b.lines, strings.Split(strings.TrimRight(rendered, "\n"), "\n")...)
-	if previewText == "" {
-		previewText = rendered
-	}
-	if preview := firstLineText(stripANSI(previewText)); preview != "" {
-		b.preview = preview
-	}
-}
-
-// blockFor returns the block for a run key, nil when no run opened it.
-func (m *Model) blockFor(key string) *subagentBlock {
-	return m.subagents[key]
-}
-
 // toggleLatestSubagent expands or collapses the most recent still-live block.
 func (m *Model) toggleLatestSubagent() {
-	for i := len(m.order) - 1; i >= 0; i-- {
-		if b := m.subagents[m.order[i]]; b != nil {
-			b.toggle()
-			return
-		}
+	blocks := m.stream.Blocks()
+	if len(blocks) == 0 {
+		return
 	}
-}
-
-// firstLineText returns a short one-line preview of a block of text.
-func firstLineText(s string) string {
-	for _, line := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			return truncate(line, 80)
-		}
-	}
-	return ""
-}
-
-// toolCallText renders a tool call line, shared by the main stream and a
-// subagent block.
-func toolCallText(ev sessions.Event) string {
-	return fmt.Sprintf("· %s %s → %s", ev.Tool, compactJSON(ev.Params), verdictText(ev))
-}
-
-// toolResultText renders a tool result body, shared by the main stream and a
-// subagent block. The caller supplies its own indentation and styling.
-func toolResultText(ev sessions.Event) string {
-	switch {
-	case ev.Failure != "":
-		return "✗ " + ev.Failure
-	case ev.Result == "":
-		return "(no output)"
-	default:
-		return strings.Join(elidedLines(strings.Split(strings.TrimRight(ev.Result, "\n"), "\n")), "\n")
-	}
-}
-
-// verdictText renders a tool call's verdict and reason.
-func verdictText(ev sessions.Event) string {
-	if ev.Reason == "" {
-		return ev.Verdict
-	}
-	return ev.Verdict + " (" + ev.Reason + ")"
+	blocks[len(blocks)-1].Toggle()
 }
 
 // append queues a rendered line (or several) to be printed into the terminal's
 // scrollback. Committed lines are immutable once printed (ADR-0001).
-func (m *Model) append(text string) {
-	if strings.TrimRight(text, "\n") == "" {
-		return
-	}
-	m.pending = append(m.pending, strings.Split(strings.TrimRight(text, "\n"), "\n")...)
-}
+func (m *Model) append(text string) { m.stream.Append(text) }
 
 // flush returns the command that prints the pending transcript lines above the
 // live region, or nil when nothing is pending.
@@ -1244,11 +903,10 @@ func (m *Model) append(text string) {
 // payload keeps each insertion within that bound, and tea.Sequence preserves
 // the line order across the chunks.
 func (m *Model) flush() tea.Cmd {
-	if len(m.pending) == 0 {
+	lines := m.stream.Commit()
+	if len(lines) == 0 {
 		return nil
 	}
-	lines := m.pending
-	m.pending = nil
 	chunks := chunkLines(lines, m.width, m.height)
 	cmds := make([]tea.Cmd, 0, len(chunks))
 	for _, chunk := range chunks {
@@ -1300,39 +958,6 @@ func renderedRows(line string, width int) int {
 	return (w + width - 1) / width
 }
 
-// commitPartial folds a live partial answer into the transcript as rendered
-// markdown: a turn that ends without an assembled assistant event still prints
-// a formatted answer (§3).
-func (m *Model) commitPartial() {
-	// Reasoning always commits ahead of the text it explains, whether the turn
-	// finished, moved on to a tool call, or was cut short.
-	m.commitReasoning("")
-	if m.partial == "" {
-		return
-	}
-	m.append(m.markdown.render(m.partial, m.styles, m.width))
-	m.partial = ""
-}
-
-// commitReasoning commits the turn's reasoning to the scrollback, dimmed, and
-// clears it. assembled is the model's own assembled reasoning_content when the
-// caller has one (the assistant event); it supersedes the streamed deltas, the
-// same way the assembled answer supersedes streamed text. The block prints
-// whole: the cap that elides a pathological tool result points at the session
-// log, and an interrupted turn's reasoning deltas have no record there to
-// point at.
-func (m *Model) commitReasoning(assembled string) {
-	text := m.reasoning
-	m.reasoning = ""
-	if strings.TrimSpace(assembled) != "" {
-		text = assembled
-	}
-	if strings.TrimSpace(text) == "" {
-		return
-	}
-	m.append(renderReasoning(m.styles, text))
-}
-
 // renderReasoning renders a reasoning block for the transcript: every line
 // dimmed, so a committed answer stays visually distinct from the thinking that
 // preceded it. The terminal wraps a long line itself, as it does for tool
@@ -1343,58 +968,4 @@ func renderReasoning(th theme, text string) string {
 		lines[i] = th.reasoning.Render(strings.TrimRight(ln, " "))
 	}
 	return strings.Join(lines, "\n")
-}
-
-// elidedLines applies the committed-output safety cap. Detail prints in full
-// while it fits both caps; past them the block is cut and a marker names the
-// elision and where the whole output survives, so a pathological result can
-// never flood the scrollback silently (docs/tui-parity.md).
-func elidedLines(lines []string) []string {
-	kept, size := 0, 0
-	for kept < len(lines) && kept < printLineCap {
-		n := len(lines[kept]) + 1
-		// The first line is always kept, however wide it is: eliding everything
-		// would leave the operator with a marker and no output at all.
-		if kept > 0 && size+n > printByteCap {
-			break
-		}
-		size += n
-		kept++
-	}
-	if kept == len(lines) {
-		return lines
-	}
-	out := append(make([]string, 0, kept+1), lines[:kept]...)
-	return append(out, fmt.Sprintf("… elided %d of %d lines (full output is in the session log)", len(lines)-kept, len(lines)))
-}
-
-// indentLines indents every line of a block.
-func indentLines(s, prefix string) string {
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if line != "" {
-			lines[i] = prefix + line
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// compactJSON renders a parameter object on one line.
-func compactJSON(v any) string {
-	s := fmt.Sprintf("%v", v)
-	if len(s) > 120 {
-		s = truncate(s, 120) + "…"
-	}
-	return s
-}
-
-// truncate cuts a string to n bytes without splitting a rune.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }

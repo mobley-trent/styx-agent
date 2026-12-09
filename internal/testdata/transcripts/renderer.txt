@@ -1,0 +1,35 @@
+> What is listening on the host?
+Check the open ports before guessing at services.
+  Let me look at the open ports.
+  · read_file map[path:scan.txt] → allow (rule-match)
+    22/tcp open ssh
+    80/tcp open http
+  Ports 22 and 80 are open.
+  ## Findings
+
+  • port 22 runs OpenSSH
+  • port 80 runs  nginx
+  notes.md (+1 -1)
+    -port 22 closed
+    +port 22 open
+     ---
+  plan
+    · write_file map[path:notes.md]
+    · read_file map[]
+◇ engagement state — revision 4
+⚑ engagement active: acme-q4
+⚑ degraded isolation: firewall unavailable
+⚑ mcp nmap: ready (2 tool(s))
+! mcp ghidra unavailable: executable not found
+  mcp nmap: closed
+▾ subagent recon · done · Recon complete: OpenSSH 8.9 on port 22.
+    · bash map[command:ssh -V] → allow
+    OpenSSH_8.9p1
+    The banner names the version.
+      The host runs OpenSSH 8.9.
+    ─ report ─
+      Recon complete: OpenSSH 8.9 on port 22.
+    ✗ nmap is not installed
+… compacted: context 87% → 41%: evicted 2 tool result(s)
+↑ v1.4.0 available
+! turn interrupted
