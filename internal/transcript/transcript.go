@@ -155,7 +155,13 @@ func (b *Block) flatten(s Style, expanded, live bool, status string) []string {
 	if expanded {
 		marker = "▾"
 	}
-	header := fmt.Sprintf("%s subagent %s · %s", marker, b.Role, status)
+	header := fmt.Sprintf("%s subagent %s", marker, b.Role)
+	// Run attribution keeps two runs of one role apart in the transcript, as
+	// they are in the JSONL (§9.5, docs/reports-and-viewer.md §6.5).
+	if b.RunID != "" && b.RunID != b.Role {
+		header += " · run " + b.RunID
+	}
+	header += " · " + status
 	if b.Preview != "" {
 		header += " · " + b.Preview
 	}

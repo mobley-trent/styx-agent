@@ -25,6 +25,7 @@ import (
 
 const usage = `Usage: styx [flags]
        styx update
+       styx view <session-id | path.jsonl>
 
 styx-agent: a terminal agent harness for coding plus red-team, reverse-
 engineering, and blue-team work, with harness-enforced dual-mode safety.
@@ -72,6 +73,10 @@ Commands:
                         (docs/reports-and-viewer.md); writes
                         .styx/report/<engagement>.md
                         Usage: styx report [--engagement <path>] [--out <path>]
+  view                  Print one session offline as plain text on stdout:
+                        transcript, findings, and the session's totals
+                        (docs/reports-and-viewer.md §6)
+                        Usage: styx view <session-id | path.jsonl>
   update                Print the latest release and the upgrade command for
                         the detected install source (no self-updater)
 
@@ -117,6 +122,9 @@ func writeOut(w io.Writer, s string) {
 func run(argv []string, version string) (stdout, stderr string, exitCode int) {
 	if len(argv) > 1 && argv[1] == "report" {
 		return runReport(context.Background(), argv[2:])
+	}
+	if len(argv) > 1 && argv[1] == "view" {
+		return runView(argv[2:])
 	}
 	opts, err := parseArgs(argv[1:])
 	if err != nil {
@@ -225,6 +233,51 @@ func parseReportArgs(args []string) (reportArgs, error) {
 	rep.engagement = strings.TrimSpace(rep.engagement)
 	rep.out = strings.TrimSpace(rep.out)
 	return rep, nil
+}
+
+// runView implements `styx view` (§6): one session printed offline as plain
+// text on stdout, exit 0 printed, 1 any read or resolution failure, 2 usage.
+func runView(args []string) (stdout, stderr string, exitCode int) {
+	arg, help, err := parseViewArgs(args)
+	if err != nil {
+		return "", fmt.Sprintf("styx: %v\n\n%s\n", err, usage), 2
+	}
+	if help {
+		return usage, "", 0
+	}
+	out, err := app.View(app.ViewOptions{Argument: arg})
+	if err != nil {
+		return "", fmt.Sprintf("styx: %v\n", err), 1
+	}
+	return out, "", 0
+}
+
+// parseViewArgs parses the view command's one positional argument. A flag or a
+// second argument is a usage error: a stray word must never be read as a
+// session id.
+func parseViewArgs(args []string) (arg string, help bool, err error) {
+	var positional []string
+	for _, a := range args {
+		switch a {
+		case "--help", "-h":
+			help = true
+		default:
+			if strings.HasPrefix(a, "-") {
+				return "", false, fmt.Errorf("unknown flag or command %q", a)
+			}
+			positional = append(positional, a)
+		}
+	}
+	if help {
+		return "", true, nil
+	}
+	if len(positional) == 0 {
+		return "", false, errors.New("view needs a session id or a .jsonl path")
+	}
+	if len(positional) > 1 {
+		return "", false, errors.New("view takes exactly one session id or path")
+	}
+	return positional[0], false, nil
 }
 
 // runUpdate implements `styx update` (§12.3): compare the running version with

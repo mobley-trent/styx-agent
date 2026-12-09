@@ -12,6 +12,17 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- `styx view <session-id | path.jsonl>` prints one session offline as plain text on stdout — no
+  server, pager process, interactivity, or filters; the terminal is the pager and `grep` is the
+  filter. A `.jsonl` path opens that file, anything else resolves through the session store for the
+  current project, and an unknown id exits `1` naming the ids that exist. Output is the transcript
+  through the shared renderer (reasoning and full tool output included, under the safety cap), a
+  header with the session id, project, first event time, and event count, a findings block labelled
+  as the engagement's state at view time and filtered by the export's reportable predicate, and a
+  footer with the session's own token and cost totals and its denial count. A damaged line prints
+  `! unreadable record at line N: <reason>` and reading continues; an unknown event kind is skipped
+  silently and unknown keys are tolerated. Subagent runs print inline with role and run attribution;
+  no credential value is ever rendered. Exit `0`/`1`/`2`. (#165)
 - `styx report` renders one engagement as a Markdown document from engagement state plus the
   engagement file's rules of engagement, and nothing else — never the audit trail. The document has
   a fixed section order: authority as declared, the boundary paragraph naming the audit trail for

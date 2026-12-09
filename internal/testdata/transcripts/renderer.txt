@@ -22,7 +22,7 @@ Check the open ports before guessing at services.
 ⚑ mcp nmap: ready (2 tool(s))
 ! mcp ghidra unavailable: executable not found
   mcp nmap: closed
-▾ subagent recon · done · Recon complete: OpenSSH 8.9 on port 22.
+▾ subagent recon · run r1 · done · Recon complete: OpenSSH 8.9 on port 22.
     · bash map[command:ssh -V] → allow
     OpenSSH_8.9p1
     The banner names the version.
