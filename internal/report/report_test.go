@@ -164,7 +164,7 @@ func TestRenderGolden(t *testing.T) {
 			t.Fatalf("write golden: %v", err)
 		}
 	}
-	want, err := os.ReadFile(path)
+	want, err := os.ReadFile(path) //nolint:gosec // the golden path is this test's own fixture directory.
 	if err != nil {
 		t.Fatalf("read golden (run with -update): %v", err)
 	}

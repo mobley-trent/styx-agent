@@ -67,7 +67,7 @@ func TestReportWritesTheDocumentAndReceipt(t *testing.T) {
 	}
 
 	path := filepath.Join(dir, ".styx", "report", "acme-q4.md")
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // the path is the test's own temporary project.
 	if err != nil {
 		t.Fatalf("read report: %v", err)
 	}
@@ -166,15 +166,19 @@ func TestReportWriteFailureLeavesThePreviousReport(t *testing.T) {
 	if err := os.WriteFile(path, []byte("previous report\n"), 0o600); err != nil {
 		t.Fatalf("write previous: %v", err)
 	}
+	//nolint:gosec // a deliberately read-only directory the test owns.
 	if err := os.Chmod(reportDir, 0o500); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(reportDir, 0o750) })
+	t.Cleanup(func() {
+		//nolint:gosec // restore the test's own directory so t.TempDir can remove it.
+		_ = os.Chmod(reportDir, 0o750)
+	})
 
 	if _, err := Report(context.Background(), ReportOptions{ProjectDir: dir}); err == nil {
 		t.Fatal("Report() = nil, want a write failure")
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // the path is the test's own temporary project.
 	if err != nil {
 		t.Fatalf("read previous: %v", err)
 	}
