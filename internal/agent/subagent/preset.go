@@ -1,10 +1,12 @@
 package subagent
 
 import (
+	"bytes"
 	_ "embed"
 	"fmt"
 	"sort"
 	"strings"
+	"text/template"
 
 	"github.com/mobley-trent/styx-agent/internal/agent"
 	"github.com/mobley-trent/styx-agent/internal/apispec"
@@ -29,20 +31,31 @@ const (
 // runaway subagent is structurally impossible.
 const DefaultMaxTurns = 40
 
+// interceptProxyTools are the capture-reading proxy verbs
+// (docs/browser-and-proxy.md §4.6). They are reach tools: each one reads or
+// replays traffic the harness captured.
+var interceptProxyTools = []string{"proxy_history", "proxy_exchange", "proxy_replay"}
+
 // networkTools are the tools that reach the network directly. A networkless
-// preset must not carry any of them.
-var networkTools = map[string]bool{
-	"web_fetch": true,
-	"ssh_logs":  true,
-	// The browser reaches the network through the harness proxy
-	// (docs/browser-and-proxy.md §3), so a networkless preset must not carry it.
-	"browser_navigate":   true,
-	"browser_read":       true,
-	"browser_click":      true,
-	"browser_type":       true,
-	"browser_screenshot": true,
-	"browser_download":   true,
-}
+// preset must not carry any of them. The set is the check that keeps the
+// network class derived from the allowlist rather than trusted
+// (docs/specialist-subagents.md §2): the browser and proxy families reach
+// through the harness, and web_search reaches a provider host the engagement
+// does not authorize (docs/web-search-and-osint.md §10), so all of them count.
+var networkTools = func() map[string]bool {
+	out := map[string]bool{
+		"web_fetch":  true,
+		"web_search": true,
+		"ssh_logs":   true,
+	}
+	for _, name := range agent.BrowserToolNames() {
+		out[name] = true
+	}
+	for _, name := range interceptProxyTools {
+		out[name] = true
+	}
+	return out
+}()
 
 // Preset is one built-in subagent role (§5.4): its system prompt, its tool
 // allowlist, its turn bound, and its safety classification.
@@ -60,8 +73,13 @@ type Preset struct {
 	// Network classifies the preset's reach.
 	Network Network
 	// EngagementGated marks a preset that refuses to start outside engagement
-	// mode (§5.4: exploit-dev).
+	// mode (§5.4, §6.1: not just exploit-dev any more).
 	EngagementGated bool
+	// RequiresExploit marks a preset that presumes a foothold, so its gate
+	// also needs roe.exploit_allowed (§6.1). The gate follows what the role
+	// presumes, never what a particular call may do: the flag still binds
+	// every call an ungated-by-flag role makes.
+	RequiresExploit bool
 
 	// section is the role's prompt data, embedded from promptdata.
 	section string
@@ -103,12 +121,28 @@ var exploitDevSection string
 //go:embed promptdata/log-triage.md
 var logTriageSection string
 
-// stateTools are the engagement-state tools every preset receives (§5.4 of
-// the spec, docs/engagement-state.md §7): parsers run inside subagents, so the
-// write path must reach them, and provenance already carries subagent
-// attribution. The parser tools come with them — all four presets receive the
-// six (docs/parser-tool-contracts.md §9), because the subagent that runs a
-// scanner is the one that should parse its output — and so does the advisory
+//go:embed promptdata/webapp.md
+var webappSection string
+
+//go:embed promptdata/identity.md
+var identitySection string
+
+//go:embed promptdata/post-exploit.md
+var postExploitSection string
+
+//go:embed promptdata/critic.md
+var criticSection string
+
+//go:embed promptdata/frame.md.tmpl
+var frameTemplate string
+
+// stateTools are the engagement-state tools every preset except the critic
+// receives (§5.4 of the spec, docs/engagement-state.md §7): parsers run inside
+// subagents, so the write path must reach them, and provenance already carries
+// subagent attribution. The parser tools come with them — every other preset
+// receives the six (docs/parser-tool-contracts.md §9), because the subagent
+// that runs a scanner is the one that should parse its output — and so does
+// the advisory
 // attack-path suggestion (docs/attack-paths.md §6): a subagent planning the
 // next move reads the same ranking the main loop does — and the ranked
 // exploitation plan beside it (docs/exploitation-phase.md §4).
@@ -118,6 +152,12 @@ var stateTools = append(
 	append([]string{"state_query", "state_update", "attack_path_suggest", "exploit_plan_suggest"}, parsers.Names()...),
 	apispec.ToolName,
 )
+
+// stateReadTools is the read-only slice of stateTools (§2): the record's read
+// path and nothing else. No state_update, no parser, no api_spec_load — so the
+// critic cannot write even by mis-declaring a tool, because the writing tools
+// are absent rather than refused (ADR-0017).
+var stateReadTools = []string{"state_query", "attack_path_suggest", "exploit_plan_suggest"}
 
 // presets is the built-in registry, in stable display order (§5.4).
 var presets = []Preset{
@@ -139,11 +179,12 @@ var presets = []Preset{
 	},
 	{
 		Name:            "exploit-dev",
-		Description:     "Develop and validate exploitation against authorized in-scope targets. Engagement-gated.",
+		Description:     "Develop and validate exploitation against authorized in-scope targets. Engagement-gated, needs exploit_allowed.",
 		Tools:           append([]string{"bash", "code_exec", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch", "browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_download"}, stateTools...),
 		MaxTurns:        DefaultMaxTurns,
 		Network:         NetworkScope,
 		EngagementGated: true,
+		RequiresExploit: true,
 		section:         exploitDevSection,
 	},
 	{
@@ -153,6 +194,43 @@ var presets = []Preset{
 		MaxTurns:    DefaultMaxTurns,
 		Network:     NetworkNone,
 		section:     logTriageSection,
+	},
+	{
+		Name:            "webapp",
+		Description:     "Test a web application inside the engagement: crawl, capture, and replay over HTTP(S). Engagement-gated.",
+		Tools:           append(append([]string{"web_fetch", "web_search", "bash", "read_file", "glob", "grep"}, append(agent.BrowserToolNames(), interceptProxyTools...)...), stateTools...),
+		MaxTurns:        DefaultMaxTurns,
+		Network:         NetworkScope,
+		EngagementGated: true,
+		section:         webappSection,
+	},
+	{
+		Name:            "identity",
+		Description:     "Enumerate Active Directory and map the path into the domain. Engagement-gated.",
+		Tools:           append([]string{"bash", "code_exec", "read_file", "write_file", "glob", "grep"}, stateTools...),
+		MaxTurns:        DefaultMaxTurns,
+		Network:         NetworkScope,
+		EngagementGated: true,
+		section:         identitySection,
+	},
+	{
+		Name:            "post-exploit",
+		Description:     "From an established foothold: privilege escalation, lateral movement, and documentation. Engagement-gated, needs exploit_allowed.",
+		Tools:           append([]string{"bash", "code_exec", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch"}, stateTools...),
+		MaxTurns:        DefaultMaxTurns,
+		Network:         NetworkScope,
+		EngagementGated: true,
+		RequiresExploit: true,
+		section:         postExploitSection,
+	},
+	{
+		Name:            "critic",
+		Description:     "Judge the engagement record read-only and return a verdict block. Engagement-gated.",
+		Tools:           append([]string{"read_file", "glob", "grep"}, stateReadTools...),
+		MaxTurns:        DefaultMaxTurns,
+		Network:         NetworkNone,
+		EngagementGated: true,
+		section:         criticSection,
 	},
 }
 
@@ -200,4 +278,43 @@ func ToolDescription() string {
 	}
 	b.WriteString("\nThe subagent cannot delegate further; its tool calls pass the same policy engine and its permission prompts surface to the operator.")
 	return b.String()
+}
+
+// engagementFrame is the frozen posture block stamped into a specialist run's
+// system prompt at dispatch (docs/specialist-subagents.md §4). It carries the
+// mode, the engagement's name, and the ROE posture rendered by
+// agent.EngagementContext.Posture — the same function the main prompt's §7.4
+// scope summary reads — so the posture sentence is byte-identical in both
+// places. It never carries a target, a credential, a digest entry, or anything
+// from the audit.
+type engagementFrame struct {
+	// Mode is the harness mode the run was dispatched under.
+	Mode string
+	// Name is the engagement file's label.
+	Name string
+	// Posture is the shared posture rendering, with its absent shapes spelled
+	// out ("unbounded", "none") so the frame is complete on its own.
+	Posture agent.ROEPosture
+}
+
+// renderFrame renders the engagement frame for one context. The frame is
+// advisory in exactly the way the §7.4 summary is: it changes what the model
+// attempts, never what is allowed.
+func renderFrame(mode string, ctx *agent.EngagementContext) (string, error) {
+	posture := ctx.Posture()
+	if posture.Window == "" {
+		posture.Window = "time window: unbounded"
+	}
+	if posture.Expiry == "" {
+		posture.Expiry = "expiry: none"
+	}
+	tmpl, err := template.New("frame").Parse(frameTemplate)
+	if err != nil {
+		return "", fmt.Errorf("subagent: parse engagement frame: %w", err)
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, engagementFrame{Mode: mode, Name: ctx.Name, Posture: posture}); err != nil {
+		return "", fmt.Errorf("subagent: render engagement frame: %w", err)
+	}
+	return buf.String(), nil
 }

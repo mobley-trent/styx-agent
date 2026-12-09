@@ -824,6 +824,13 @@ func (h *Harness) configure() error {
 			_, eng := h.modeAndEngagement()
 			return eng != nil && eng.ROE().ExploitAllowed
 		},
+		// The frame a specialist run is stamped with is rendered from the same
+		// context the main prompt's §7.4 summary renders, so the two can never
+		// disagree (docs/specialist-subagents.md §4).
+		Engagement: func() *agent.EngagementContext {
+			_, eng := h.modeAndEngagement()
+			return engagementContext(eng, nil)
+		},
 	})
 	dispatchTool := agent.DispatchSubagentTool(dispatcher)
 	dispatchTool.Description = subagent.ToolDescription()
