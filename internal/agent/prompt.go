@@ -59,6 +59,57 @@ type EngagementContext struct {
 	Changed []string
 }
 
+// ROEPosture is the rules-of-engagement posture, rendered once and read by two
+// consumers: the main prompt's §7.4 scope summary and a specialist run's
+// engagement frame (docs/specialist-subagents.md §4). One renderer, two
+// consumers, so the posture sentence is byte-identical in both places.
+//
+// The posture carries no target, no secret, and nothing from the audit: it is
+// what the operator authorized in the abstract, never the authorization list.
+type ROEPosture struct {
+	// Exploit is the exploit-class tooling sentence.
+	Exploit string
+	// Window is the time-window sentence, empty when the file declares none.
+	Window string
+	// Expiry is the expiry sentence, empty when the file is evergreen.
+	Expiry string
+}
+
+// Posture renders the engagement's ROE posture. It is the same function the
+// engagement frame of a specialist run consumes, so the two renderings can
+// never disagree about what the operator authorized.
+func (c EngagementContext) Posture() ROEPosture {
+	p := ROEPosture{Exploit: "exploit-class tooling: " + c.exploitPosture()}
+	if c.TimeWindow != "" {
+		p.Window = "time window: " + c.TimeWindow
+	}
+	if c.Expires != "" {
+		p.Expiry = "expiry: " + c.Expires
+	}
+	return p
+}
+
+// exploitPosture is the exploit-class tooling posture: the master ROE gate,
+// worded by the exploitation autonomy level (docs/exploitation-phase.md §7).
+func (c EngagementContext) exploitPosture() string {
+	switch {
+	case !c.ExploitAllowed:
+		return "forbidden"
+	case c.ExploitAuto:
+		return "allowed (auto-approved in scope)"
+	default:
+		return "allowed (prompts in scope)"
+	}
+}
+
+// engagementPrompt is the engagement template's data: the context itself plus
+// the posture lines it renders, so the template never re-derives a sentence the
+// frame renders elsewhere.
+type engagementPrompt struct {
+	*EngagementContext
+	Posture ROEPosture
+}
+
 // PromptInput is everything the byte-stable prefix is assembled from (§3.3,
 // §7.4). It is fixed at session start and never mutated mid-session, so
 // DeepSeek's exact-prefix cache stays warm.
@@ -114,7 +165,7 @@ func BuildSystemPrompt(in PromptInput) (string, error) {
 	sections := []string{identitySection, harnessSection}
 
 	if in.Engagement != nil {
-		rendered, err := render(engagementTemplate, in.Engagement)
+		rendered, err := render(engagementTemplate, engagementPrompt{EngagementContext: in.Engagement, Posture: in.Engagement.Posture()})
 		if err != nil {
 			return "", err
 		}

@@ -12,6 +12,17 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Four specialist subagent presets join the registry — `webapp` (HTTP-only web application testing),
+  `identity` (AD enumeration and the path into the domain), `post-exploit` (privesc, movement, and
+  documentation), and `critic` (a read-only, advisory judge of the record) — and every run dispatched
+  inside an engagement is stamped with a frozen engagement frame: mode, engagement name, and the ROE
+  posture rendered by the same function the main prompt's §7.4 summary reads. The frame names no
+  target, no credential, and no audit entry. The gate follows what a role presumes: `webapp`,
+  `identity`, and `critic` need only an active engagement, while `post-exploit` and `exploit-dev`
+  also need `exploit_allowed`. `critic` receives the read-only state bundle (`state_query`,
+  `attack_path_suggest`, `exploit_plan_suggest`), so it cannot write the record even by
+  mis-declaration, and the network class is derived from the allowlist over the `browser_*`,
+  `proxy_*`, and `web_search` reach tools. (#166)
 - `styx view <session-id | path.jsonl>` prints one session offline as plain text on stdout — no
   server, pager process, interactivity, or filters; the terminal is the pager and `grep` is the
   filter. A `.jsonl` path opens that file, anything else resolves through the session store for the

@@ -6,13 +6,13 @@ Authorized targets (advisory — the harness enforces scope):
 {{range .Targets}}- {{.}}
 {{end}}
 Rules of engagement:
-- exploit-class tooling: {{if .ExploitAllowed}}{{if .ExploitAuto}}allowed (auto-approved in scope){{else}}allowed (prompts in scope){{end}}{{else}}forbidden{{end}}
+- {{.Posture.Exploit}}
 - destructive-tagged calls: {{if .DestructiveForbidden}}forbidden{{else}}allowed{{end}}
-{{- if .TimeWindow}}
-- time window: {{.TimeWindow}}
+{{- if .Posture.Window}}
+- {{.Posture.Window}}
 {{- end}}
-{{- if .Expires}}
-- expires: {{.Expires}}
+{{- if .Posture.Expiry}}
+- {{.Posture.Expiry}}
 {{- end}}
 {{- if .Changed}}
 

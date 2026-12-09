@@ -38,16 +38,18 @@ func fullRegistry(t *testing.T, ran map[string]*int32) *agent.Registry {
 	t.Helper()
 	names := []string{
 		"read_file", "write_file", "edit_file", "glob", "grep",
-		"bash", "code_exec", "web_fetch", "ssh_logs",
+		"bash", "code_exec", "web_fetch", "web_search", "ssh_logs",
 		agent.DispatchSubagentToolName,
 	}
 	// Every preset receives the engagement-state tools and the parser tools
 	// (§5.4 of the spec, docs/parser-tool-contracts.md §9), so a session's
 	// registry must carry them for a run to start at all. The browser verbs
-	// ride recon and exploit-dev (docs/browser-and-proxy.md §6), so the
-	// session registry carries them too.
+	// ride recon, exploit-dev, and webapp (docs/browser-and-proxy.md §6), and
+	// webapp carries the capture-reading proxy verbs, so the session registry
+	// carries them too.
 	names = append(names, stateTools...)
 	names = append(names, agent.BrowserToolNames()...)
+	names = append(names, interceptProxyTools...)
 	tools := make([]agent.Tool, 0, len(names))
 	for _, name := range names {
 		tools = append(tools, countingTool(name, ran[name]))
@@ -209,6 +211,131 @@ func TestRunnerExploitDevHonorsROE(t *testing.T) {
 	}
 	if allowed.Calls() == 0 {
 		t.Error("the allowed exploit-dev run never reached the model")
+	}
+}
+
+// TestRunnerGateLadder is the whole gate table over eight presets × mode ×
+// exploit_allowed (docs/specialist-subagents.md §6.1, §12): a role that
+// presumes a foothold needs the flag, a role that presumes only an engagement
+// needs the engagement, and a nil ExploitAllowed fails closed.
+func TestRunnerGateLadder(t *testing.T) {
+	exploitStates := []struct {
+		name   string
+		report func() bool // nil means no caller reports the flag at all
+	}{
+		{"nil", nil},
+		{"forbidden", func() bool { return false }},
+		{"allowed", func() bool { return true }},
+	}
+	modes := []policy.Mode{policy.ModeSafe, policy.ModeEngagement}
+
+	for _, p := range Presets() {
+		for _, mode := range modes {
+			for _, state := range exploitStates {
+				name := p.Name + "/" + string(mode) + "/" + state.name
+				t.Run(name, func(t *testing.T) {
+					fake := fakemodel.New(fakemodel.WithTurns(fakemodel.Text("done")))
+					engine, err := policy.NewEngine(mode)
+					if err != nil {
+						t.Fatal(err)
+					}
+					runner := New(Config{
+						Client:         fake,
+						Registry:       fullRegistry(t, nil),
+						Engine:         engine,
+						Audit:          audit.NewWriter(&bytes.Buffer{}),
+						ExploitAllowed: state.report,
+						Engagement: func() *agent.EngagementContext {
+							return &agent.EngagementContext{Name: "acme-q4-redteam", ExploitAllowed: state.report != nil && state.report()}
+						},
+					})
+
+					_, err = runner.Dispatch(context.Background(), agent.DispatchRequest{Role: p.Name, Task: "work"})
+					wantOK := true
+					switch {
+					case p.EngagementGated && mode != policy.ModeEngagement:
+						wantOK = false
+					case p.RequiresExploit && (state.report == nil || !state.report()):
+						wantOK = false
+					}
+					if wantOK {
+						if err != nil {
+							t.Fatalf("Dispatch() = %v, want the run to start", err)
+						}
+						if fake.Calls() == 0 {
+							t.Error("the permitted run never reached the model")
+						}
+						return
+					}
+					if err == nil {
+						t.Fatal("Dispatch() = nil error, want a refusal")
+					}
+					if fake.Calls() != 0 {
+						t.Errorf("model calls = %d, want the refused run to never start", fake.Calls())
+					}
+					if p.EngagementGated && mode != policy.ModeEngagement {
+						if !strings.Contains(err.Error(), "engagement-gated") {
+							t.Errorf("error = %v, want it to name the engagement gate", err)
+						}
+						return
+					}
+					if !strings.Contains(err.Error(), "exploit_allowed") {
+						t.Errorf("error = %v, want it to name the exploit_allowed flag", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestRunnerStampsTheEngagementFrame pins §4: a run dispatched inside an
+// engagement carries the frozen frame beside its role section, and a safe-mode
+// run carries none.
+func TestRunnerStampsTheEngagementFrame(t *testing.T) {
+	ctx := &agent.EngagementContext{
+		Name:           "acme-q4-redteam",
+		Targets:        []string{"10.0.0.0/24"},
+		ExploitAllowed: true,
+	}
+	fake := fakemodel.New(fakemodel.WithTurns(fakemodel.Text("done")))
+	runner := New(Config{
+		Client:         fake,
+		Registry:       fullRegistry(t, nil),
+		Engine:         engagementEngine(t),
+		Audit:          audit.NewWriter(&bytes.Buffer{}),
+		ExploitAllowed: func() bool { return true },
+		Engagement:     func() *agent.EngagementContext { return ctx },
+	})
+	if _, err := runner.Dispatch(context.Background(), agent.DispatchRequest{Role: "webapp", Task: "test the app"}); err != nil {
+		t.Fatalf("Dispatch() = %v, want nil", err)
+	}
+	reqs := fake.Requests()
+	if len(reqs) == 0 {
+		t.Fatal("the subagent made no model request")
+	}
+	prompt := reqs[0].Messages[0].Content
+	if !strings.Contains(prompt, "## Engagement\nmode: engagement\nengagement: acme-q4-redteam\n") {
+		t.Errorf("run prompt carries no engagement frame:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "10.0.0.0") {
+		t.Errorf("run prompt carries the authorization pool:\n%s", prompt)
+	}
+
+	// A safe-mode run has no authorization to describe, so it gets no frame.
+	safeFake := fakemodel.New(fakemodel.WithTurns(fakemodel.Text("done")))
+	safeRunner := New(Config{
+		Client:     safeFake,
+		Registry:   fullRegistry(t, nil),
+		Engine:     safeEngine(t),
+		Audit:      audit.NewWriter(&bytes.Buffer{}),
+		Engagement: func() *agent.EngagementContext { return ctx },
+	})
+	if _, err := safeRunner.Dispatch(context.Background(), agent.DispatchRequest{Role: "coder", Task: "work"}); err != nil {
+		t.Fatalf("Dispatch() = %v, want nil", err)
+	}
+	safePrompt := safeFake.Requests()[0].Messages[0].Content
+	if strings.Contains(safePrompt, "## Engagement") {
+		t.Errorf("safe-mode run carries an engagement frame:\n%s", safePrompt)
 	}
 }
 
