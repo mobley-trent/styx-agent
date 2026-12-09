@@ -34,6 +34,10 @@ const (
 	// block's report, so the main stream skips the duplicate result line
 	// (§4.2).
 	dispatchToolName = "dispatch_subagent"
+	// detailCancel is the subagent lifecycle detail that closes a run a gate
+	// transition cancelled (docs/specialist-subagents.md §6.3). The block
+	// prints as cancelled rather than done, with the reason as its failure.
+	detailCancel = "cancel"
 )
 
 // previewCap is the most bytes a block's header preview keeps.
@@ -132,6 +136,9 @@ type Block struct {
 	Report string
 	// Failure is the run's closing failure, when it had one.
 	Failure string
+	// Cancelled reports that a gate transition closed the run, so its header
+	// says cancelled rather than done.
+	Cancelled bool
 }
 
 // Toggle flips the block between collapsed and expanded while it is live.
@@ -145,8 +152,11 @@ func (b *Block) Toggle() { b.Expanded = !b.Expanded }
 // Running state, and its header says the run is incomplete rather than done.
 func (b *Block) Committed(s Style) []string {
 	status := "done"
-	if b.Running {
+	switch {
+	case b.Running:
 		status = "incomplete"
+	case b.Cancelled:
+		status = "cancelled"
 	}
 	return b.flatten(s, true, false, status)
 }
@@ -381,6 +391,7 @@ func (w *Writer) applySubagent(ev sessions.Event) {
 		return
 	}
 	b.Running = false
+	b.Cancelled = ev.Detail == detailCancel
 	switch {
 	case ev.Failure != "":
 		b.Failure = ev.Failure

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"github.com/mobley-trent/styx-agent/internal/agent"
@@ -11,6 +12,12 @@ import (
 	"github.com/mobley-trent/styx-agent/internal/policy"
 	"github.com/mobley-trent/styx-agent/internal/sessions"
 )
+
+// DefaultMaxConcurrentRuns is the concurrent-run cap (docs/specialist-subagents.md
+// §5.1): at most this many subagent runs execute at once. A dispatch past the
+// cap waits, first in first out, rather than failing. It bounds runs, not
+// calls: the turn cap and the 40-turn run bound are independent of it.
+const DefaultMaxConcurrentRuns = 4
 
 // Subagent lifecycle detail values, carried on KindSubagent events. They
 // bracket a run so the TUI can open and close its block.
@@ -21,6 +28,10 @@ const (
 	DetailReport = "report"
 	// DetailError closes a failed run: the event's Failure is the error.
 	DetailError = "error"
+	// DetailCancel closes a run a gate transition cancelled: the event's
+	// Failure names the transition. It is a session event, never an audit
+	// record — the audit keeps the calls the run made up to that point.
+	DetailCancel = "cancel"
 )
 
 // Config wires a Runner. Everything the nested loop needs is inherited from
@@ -54,17 +65,79 @@ type Config struct {
 	// renders, so a specialist run's engagement frame and the main prompt
 	// cannot disagree about what the operator authorized.
 	Engagement func() *agent.EngagementContext
+	// MaxConcurrentRuns overrides DefaultMaxConcurrentRuns. Zero keeps the
+	// default; a fan-out wider than the cap queues rather than fails.
+	MaxConcurrentRuns int
 }
 
 // Runner implements agent.Dispatcher over the built-in presets (§4.2, §5.4).
-// It is safe for concurrent use: each run gets a fresh sequence number.
+// It is safe for concurrent use: each run gets a fresh sequence number, and a
+// dispatch past the concurrent-run cap waits its turn.
 type Runner struct {
-	cfg Config
-	seq atomic.Uint64
+	cfg   Config
+	seq   atomic.Uint64
+	limit *runLimiter
+
+	mu sync.Mutex
+	// runs holds the cancel cause of every dispatch that has not returned yet —
+	// running or queued — so a gate transition can cancel all of them.
+	runs map[string]context.CancelCauseFunc
 }
 
 // New builds a Runner.
-func New(cfg Config) *Runner { return &Runner{cfg: cfg} }
+func New(cfg Config) *Runner {
+	slots := cfg.MaxConcurrentRuns
+	if slots <= 0 {
+		slots = DefaultMaxConcurrentRuns
+	}
+	return &Runner{cfg: cfg, limit: newRunLimiter(slots), runs: map[string]context.CancelCauseFunc{}}
+}
+
+// CancelAll cancels every live run, naming the gate transition that required
+// it (§6.3). A waiting dispatch is cancelled before it starts, and a running
+// one stops at its next boundary; its pending dispatch returns an error naming
+// the transition and no state write follows.
+func (r *Runner) CancelAll(reason string) {
+	r.mu.Lock()
+	cancels := make([]context.CancelCauseFunc, 0, len(r.runs))
+	for _, cancel := range r.runs {
+		cancels = append(cancels, cancel)
+	}
+	r.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel(&cancelledError{reason: reason})
+	}
+}
+
+// cancelledError is the cause recorded on a run context a gate transition
+// cancelled. Its text names the transition, so both the session event and the
+// dispatch's error carry it.
+type cancelledError struct {
+	reason string
+}
+
+func (e *cancelledError) Error() string { return "cancelled: " + e.reason }
+
+// cancelled reports the gate-transition cause on a run context, if any.
+func cancelled(ctx context.Context) *cancelledError {
+	var cause *cancelledError
+	if errors.As(context.Cause(ctx), &cause) {
+		return cause
+	}
+	return nil
+}
+
+func (r *Runner) register(runID string, cancel context.CancelCauseFunc) {
+	r.mu.Lock()
+	r.runs[runID] = cancel
+	r.mu.Unlock()
+}
+
+func (r *Runner) unregister(runID string) {
+	r.mu.Lock()
+	delete(r.runs, runID)
+	r.mu.Unlock()
+}
 
 // Dispatch runs one role-preset subagent in an isolated context and returns
 // its report. The run is bounded at the preset's turn limit, receives only the
@@ -75,6 +148,17 @@ func (r *Runner) Dispatch(ctx context.Context, req agent.DispatchRequest) (strin
 	if !ok {
 		return "", fmt.Errorf("subagent: unknown role %q; available roles: %s", req.Role, available())
 	}
+
+	// The run's own context carries a gate transition's cause, so the dispatch
+	// can tell a cancellation from any other abort (§6.3). It is registered
+	// before the cap wait: a dispatch queued behind the cap is cancelled by a
+	// transition too, rather than starting under an authorization that is gone.
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	runID := fmt.Sprintf("%s-%d", preset.Name, r.seq.Add(1))
+	r.register(runID, cancel)
+	defer r.unregister(runID)
+
 	if err := r.gate(preset); err != nil {
 		return "", err
 	}
@@ -95,7 +179,17 @@ func (r *Runner) Dispatch(ctx context.Context, req agent.DispatchRequest) (strin
 		return "", err
 	}
 
-	runID := fmt.Sprintf("%s-%d", preset.Name, r.seq.Add(1))
+	// A dispatch past the cap waits, first in first out, so a fan-out wider
+	// than the cap completes in waves. The wait honours the run's context, so
+	// an aborted turn or a gate transition never starts a run nobody awaits.
+	if err := r.limit.acquire(runCtx); err != nil {
+		if transition := cancelled(runCtx); transition != nil {
+			return "", fmt.Errorf("subagent %s: %w", preset.Name, transition)
+		}
+		return "", fmt.Errorf("subagent %s: %w", preset.Name, err)
+	}
+	defer r.limit.release()
+
 	r.emit(sessions.Event{
 		Kind:     sessions.KindSubagent,
 		Subagent: preset.Name,
@@ -109,8 +203,18 @@ func (r *Runner) Dispatch(ctx context.Context, req agent.DispatchRequest) (strin
 	opts = append(opts, agent.WithSubagent(preset.Name), agent.WithSubagentRun(runID), agent.WithMaxTurns(preset.MaxTurns))
 	loop := agent.NewLoop(r.cfg.Client, tools, r.cfg.Engine, r.cfg.Audit, systemPrompt, opts...)
 
-	result, err := loop.Run(ctx, nil, req.Task)
+	result, err := loop.Run(runCtx, nil, req.Task)
 	if err != nil {
+		if transition := cancelled(runCtx); transition != nil {
+			r.emit(sessions.Event{
+				Kind:     sessions.KindSubagent,
+				Subagent: preset.Name,
+				RunID:    runID,
+				Detail:   DetailCancel,
+				Failure:  transition.Error(),
+			})
+			return "", fmt.Errorf("subagent %s: %w", preset.Name, transition)
+		}
 		r.emit(sessions.Event{
 			Kind:     sessions.KindSubagent,
 			Subagent: preset.Name,

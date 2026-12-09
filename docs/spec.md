@@ -211,7 +211,9 @@ until the model returns a final answer or a bound trips.
 - **Strict mode + repair layer:** every tool-call argument is validated against the tool's
   JSON schema. Invalid arguments produce a structured error fed back to the model —
   **max 2 repairs per turn**, then the turn aborts with a TUI-visible error.
-- **Bounds (config-overridable):** main loop **200 turns**; each subagent run **40 turns**.
+- **Bounds (config-overridable):** main loop **200 turns**; each subagent run **40 turns**;
+  at most **4 subagent runs concurrently** — a dispatch past the cap queues, first in first out,
+  rather than failing (docs/specialist-subagents.md §5.1).
 - Tool execution happens only inside the session container (§5.2); web tools run through
   harness-side fetchers, not the container.
 - Every tool call's verdict is audit-logged (§7.5) *before* execution; fail closed on
@@ -226,7 +228,18 @@ until the model returns a final answer or a bound trips.
 - The report returns as the dispatch tool result.
 - Subagent tool calls pass the same policy engine; their permission prompts surface in the
   main TUI stream with subagent attribution (user decision, #6).
-- Built-in role presets: `coder`, `recon`, `exploit-dev`, `log-triage` — see §5.4.
+- **Concurrency is bounded at four runs.** A wider fan-out queues in waves; a queued dispatch
+  honours its turn's cancellation and never starts a run nobody awaits. The cap bounds runs,
+  not calls, and holds with or without the budget cap (docs/specialist-subagents.md §5.1).
+- **A gate transition cancels every live run.** `/mode` back to safe mode, or `/engagement`
+  onto a different file, cancels running and queued dispatches: the run closes with a
+  `cancel` session event naming the transition, its dispatch returns that error, and no
+  state write follows (docs/specialist-subagents.md §6.3).
+- **Delegation's verdict is mode-dependent:** `dispatch_subagent` is `prompt` in safe mode
+  and `allow`, audited, in engagement mode — a dispatch grants no capability
+  (ADR-0016).
+- Built-in role presets: `coder`, `recon`, `exploit-dev`, `log-triage`, `webapp`, `identity`,
+  `post-exploit`, `critic` — see §5.4.
 
 ### 4.3 Streaming & events
 
@@ -435,6 +448,10 @@ Every tool call resolves to exactly one verdict: **allow / prompt / deny**.
   only by an engagement scope match — never by the mode flag alone. Only `browser_navigate`
   carries a scope target (`url`'s host); the other five act on the page the model already read,
   so the rule table alone decides them. (docs/browser-and-proxy.md §6)
+- `dispatch_subagent` is a second mode difference: **safe mode prompts it; engagement mode
+  allows it, audited** (ADR-0016). Delegation carries no scope targets — its arguments are a
+  role and a task — and every call the run makes is judged on its own. Safe mode keeps the
+  prompt because there the operator has authorized nothing at all.
 - `state_query` / `state_update` are the one deliberate mode difference:
   **safe mode denies them** (there is no engagement, so there is no store to touch) and
   **engagement mode allows them, audited** — writes included, because a prompt per state
@@ -575,6 +592,11 @@ pinned IP set their expansion resolves to at load.
 
 `/mode` returns to safe mode; the engagement context (including its pins and container
 egress rules) is torn down. Session ends also tear down (§5.2 cleanup).
+
+Every gate transition — `/mode safe` or `/engagement` onto a different file — also cancels
+every live subagent run before the new mode takes effect: the run closes with a `cancel`
+session event naming the transition, its pending dispatch returns that error, and no state
+write happens after it (docs/specialist-subagents.md §6.3).
 
 ### 7.4 Model visibility
 
@@ -766,7 +788,8 @@ Decision #9; compaction session events from #12.
 ### 10.1 Sessions
 
 - One **append-only JSONL file per session** under `~/.local/share/styx/sessions/<project>/`
-  — messages plus tool calls/results, compaction events, engagement gate activations.
+  — messages plus tool calls/results, compaction events, engagement gate activations, and
+  subagent runs bracketed by `start`, then `report`, `error`, or `cancel`.
   Crash-safe, inspectable. Nothing renders in the TUI that isn't persisted.
 - `/resume` opens a picker over past sessions for the project.
 - **Compatibility contract:** session JSONL is same-major compatible — new event types
@@ -1009,15 +1032,4 @@ Every spec section traces to one closed wayfinder ticket on
 | #6 | One loop, subagents-as-tools; built-in tool set; rule table; bounds; presets |
 | #7 | engagement.yaml schema; strict gate; DNS pinning; ROE hard denies; audit JSONL fail-closed |
 | #8 | Pack anatomy; layered prompts; MCP-first; four pack designs; ssh_logs; detonation gating |
-| #9 | Stream + status bar TUI; diffs; plan block; prompt cards; slash commands; skills; sessions; STYX.md; config; themes |
-| #10 | Environment verified live (DeepSeek tool calls, Docker, nftables, MCP runtimes); zero blockers |
-| #11 | This assembly: module layout (§2) and skill tool (§5.1, §8.4) folded in |
-| #12 | Auto-compaction default-on; 85% trigger, 60% re-arm; progressive strategy; engagement never compacted |
-| #13 | Per-session bridge + DOCKER-USER egress allowlist; DNS authority; degraded fallback surfaced; v1.x netstack |
-| #14 | Recommended MCP servers per pack; styx ships none |
-| #15 | Blessed install paths; cosign verification; no self-updater; stable only; compat contract |
-| #16 | CI gate; ModelClient fake + stub server + replay; egress tests; scrubbed fixtures; evals deferred |
-
-Research artifacts: `docs/research/2026-09-28-deepseek-api.md`,
-`docs/research/2026-09-28-go-ecosystem.md`,
-`docs/research/2026-09-28-security-mcp-servers.md`.
+| #9 | Stream + stat                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          

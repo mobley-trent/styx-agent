@@ -113,6 +113,13 @@ func DefaultRules(mode Mode) *RuleTable {
 	if mode != ModeSafe && mode != ModeEngagement {
 		panic(fmt.Sprintf("policy: unknown mode %q", mode))
 	}
+	// Delegation's verdict is mode-dependent (ADR-0016): safe mode has no
+	// authorization at all, so it prompts; engagement mode allows and audits
+	// it. The rule is settled before the table so the literal below can read it.
+	dispatchAction := VerdictPrompt
+	if mode == ModeEngagement {
+		dispatchAction = VerdictAllow
+	}
 	rules := []Rule{
 		// Permissive reads.
 		{Tool: "read_file", Action: VerdictAllow, Source: "default"},
@@ -132,8 +139,11 @@ func DefaultRules(mode Mode) *RuleTable {
 		// (docs/browser-and-proxy.md §6). Only browser_navigate carries a scope
 		// target; the action tools act on the page the model already read.
 		{Tool: "browser_*", Action: VerdictPrompt, Source: "default"},
-		// Delegation is consequential: prompt.
-		{Tool: "dispatch_subagent", Action: VerdictPrompt, Source: "default"},
+		// Delegation authorizes nothing, so its verdict is mode-dependent: safe
+		// mode has no authorization at all and prompts, engagement mode allows
+		// and audits it (ADR-0016, docs/specialist-subagents.md §6.2). Every
+		// call a run makes is still judged on its own.
+		{Tool: "dispatch_subagent", Action: dispatchAction, Source: "default"},
 		// Proposing a plan is read-only: it asks the operator for
 		// turn-scoped pre-authorization and widens nothing by itself (§9.2).
 		{Tool: "propose_plan", Action: VerdictAllow, Source: "default"},
