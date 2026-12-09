@@ -32,6 +32,10 @@ var (
 	// ErrLocked is a write to an engagement another session holds: a second
 	// session may read, but only one session writes.
 	ErrLocked = errors.New("engagementstate: engagement state is locked")
+	// ErrNoStore is a read of an engagement that has no state document. A
+	// reader that must not invent an empty engagement (the report) branches on
+	// it; a session opening the store does not, and starts fresh.
+	ErrNoStore = errors.New("engagementstate: no state document")
 )
 
 // DefaultQueryLimit caps a `state_query` result's node count when the caller
@@ -174,10 +178,21 @@ func Open(projectDir, engagementName string, opts ...Option) (*Store, error) {
 // load reads the document, or returns a fresh one when the engagement has no
 // record yet.
 func (s *Store) load() (*document, error) {
+	return s.readDocument(false)
+}
+
+// readDocument reads the on-disk document. When required is true, a missing
+// file is ErrNoStore rather than a fresh document, which is how a reader that
+// must not invent an empty engagement (the report, docs/reports-and-viewer.md
+// §5.3) learns the difference.
+func (s *Store) readDocument(required bool) (*document, error) {
 	//nolint:gosec // the path is derived from the store root and a sanitized name.
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if required {
+				return nil, fmt.Errorf("%w: %s", ErrNoStore, s.path)
+			}
 			return newDocument(s.project, s.engagement), nil
 		}
 		return nil, fmt.Errorf("engagementstate: read %s: %w", s.path, err)
@@ -305,6 +320,38 @@ func processAlive(pid int) bool {
 		return true
 	}
 	return errors.Is(err, syscall.EPERM)
+}
+
+// ReadSnapshot reads one engagement's committed state without taking its write
+// lock (docs/reports-and-viewer.md §5.3). It is a view of a snapshot: a running
+// session never blocks it, and it never creates the store directory or a
+// document. A missing document is ErrNoStore, named with the path looked for.
+// The path is returned even on error so a caller can name what it looked for.
+func ReadSnapshot(projectDir, engagementName string, opts ...Option) (Snapshot, string, error) {
+	s := &Store{
+		root:       DefaultRoot(),
+		engagement: strings.TrimSpace(engagementName),
+		now:        time.Now,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	if s.engagement == "" {
+		return Snapshot{}, "", errors.New("engagementstate: an engagement name is required")
+	}
+	if strings.TrimSpace(s.root) == "" {
+		return Snapshot{}, "", errors.New("engagementstate: no state root (no home directory)")
+	}
+
+	s.project = projectComponent(projectDir)
+	s.dir = filepath.Join(s.root, s.project, EngagementKey(s.engagement))
+	s.path = filepath.Join(s.dir, "state.json")
+
+	doc, err := s.readDocument(true)
+	if err != nil {
+		return Snapshot{}, s.path, err
+	}
+	return doc.snapshot(), s.path, nil
 }
 
 // Path is the document's file path. The store holds credentials and loot, so

@@ -1284,17 +1284,21 @@ func (h *Harness) sessionSummary(sessionID string) (map[string]int, []string) {
 	return tools, out
 }
 
-// ListEngagementFiles returns the engagement files discovered under the
-// project directory for the /engagement picker, sorted.
-func (h *Harness) ListEngagementFiles() []string {
-	patterns := []string{
-		"*.engagement.yaml", "*.engagement.yml",
-		"engagement.yaml", "engagement.yml",
-		filepath.Join(".styx", "*.yaml"), filepath.Join(".styx", "*.yml"),
-	}
+// engagementFilePatterns is the gate's engagement-file discovery set, relative
+// to the project root. The /engagement picker and `styx report` share it, so a
+// file one can see is a file the other can report over.
+var engagementFilePatterns = []string{
+	"*.engagement.yaml", "*.engagement.yml",
+	"engagement.yaml", "engagement.yml",
+	filepath.Join(".styx", "*.yaml"), filepath.Join(".styx", "*.yml"),
+}
+
+// discoverEngagementFiles returns the engagement files under a project
+// directory, deduplicated and sorted.
+func discoverEngagementFiles(projectDir string) []string {
 	seen := map[string]bool{}
-	for _, pattern := range patterns {
-		matches, err := filepath.Glob(filepath.Join(h.WorkDir, pattern))
+	for _, pattern := range engagementFilePatterns {
+		matches, err := filepath.Glob(filepath.Join(projectDir, pattern))
 		if err != nil {
 			continue
 		}
@@ -1308,6 +1312,12 @@ func (h *Harness) ListEngagementFiles() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ListEngagementFiles returns the engagement files discovered under the
+// project directory for the /engagement picker, sorted.
+func (h *Harness) ListEngagementFiles() []string {
+	return discoverEngagementFiles(h.WorkDir)
 }
 
 // modelClient returns the session's model client plus its deferred-provider

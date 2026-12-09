@@ -13,6 +13,41 @@ import (
 	"github.com/mobley-trent/styx-agent/internal/update"
 )
 
+// TestReportCommand pins `styx report`'s usage surface and exit codes.
+func TestReportCommand(t *testing.T) {
+	t.Run("help exits 0 with usage", func(t *testing.T) {
+		stdout, stderr, code := run([]string{"styx", "report", "--help"}, "v0.1.0")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if !strings.Contains(stdout, "Usage: styx") || stderr != "" {
+			t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
+
+	t.Run("unknown flag exits 2", func(t *testing.T) {
+		stdout, stderr, code := run([]string{"styx", "report", "--bogus"}, "v0.1.0")
+		if code != 2 {
+			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if stdout != "" || !strings.Contains(stderr, `unknown flag or command "--bogus"`) {
+			t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
+
+	t.Run("no engagement exits 1", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		stdout, stderr, code := run([]string{"styx", "report"}, "v0.1.0")
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if stdout != "" || !strings.Contains(stderr, "no engagement file") {
+			t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
+}
+
 func TestRun(t *testing.T) {
 	tests := []struct {
 		name      string
