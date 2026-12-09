@@ -86,6 +86,55 @@ func TestReportWritesTheDocumentAndReceipt(t *testing.T) {
 	}
 }
 
+// TestReportOutOverrideCreatesTheParent pins §5.1: --out is a file path, and a
+// missing parent directory is created.
+func TestReportOutOverrideCreatesTheParent(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if err := os.WriteFile(filepath.Join(dir, "engagement.yaml"), []byte(reportEngagement), 0o600); err != nil {
+		t.Fatalf("write engagement: %v", err)
+	}
+	writeReportStore(t, dir, "acme-q4")
+
+	out := filepath.Join(dir, "deliverables", "q4", "acme.md")
+	receipt, err := Report(context.Background(), ReportOptions{ProjectDir: dir, Out: out})
+	if err != nil {
+		t.Fatalf("Report() = %v", err)
+	}
+	if want := "styx: report deliverables/q4/acme.md"; !strings.Contains(receipt, want) {
+		t.Errorf("receipt = %q, want it to name %q", receipt, want)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatalf("override report not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".styx", "report", "acme-q4.md")); !os.IsNotExist(err) {
+		t.Errorf("default report path written despite --out: %v", err)
+	}
+}
+
+// TestReportInvalidEngagementWritesNothing pins §5.3: a file that fails the
+// gate's validation refuses before anything is written, at the default path or
+// an override.
+func TestReportInvalidEngagementWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	invalid := "apiVersion: styx.engagement/v1\nname: broken\ntargets:\n  - 10.0.0.33\n"
+	if err := os.WriteFile(filepath.Join(dir, "engagement.yaml"), []byte(invalid), 0o600); err != nil {
+		t.Fatalf("write engagement: %v", err)
+	}
+
+	out := filepath.Join(dir, "override", "acme.md")
+	if _, err := Report(context.Background(), ReportOptions{ProjectDir: dir, Out: out}); err == nil {
+		t.Fatal("Report() = nil, want a validation refusal")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("override report written on refusal: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".styx")); !os.IsNotExist(err) {
+		t.Errorf("report directory created on refusal: %v", err)
+	}
+}
+
 func TestReportCandidateResolution(t *testing.T) {
 	t.Run("zero candidates refuses and names the patterns", func(t *testing.T) {
 		dir := t.TempDir()

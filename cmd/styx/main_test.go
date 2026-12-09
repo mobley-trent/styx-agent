@@ -35,6 +35,29 @@ func TestReportCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("invalid engagement exits 1 and writes nothing", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		invalid := "apiVersion: styx.engagement/v1\nname: broken\ntargets:\n  - 10.0.0.33\n"
+		if err := os.WriteFile(filepath.Join(dir, "engagement.yaml"), []byte(invalid), 0o600); err != nil {
+			t.Fatalf("write engagement: %v", err)
+		}
+		out := filepath.Join(dir, "override", "acme.md")
+		stdout, stderr, code := run([]string{"styx", "report", "--out", out}, "v0.1.0")
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if stdout != "" || !strings.Contains(stderr, "roe") {
+			t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+		}
+		for _, path := range []string{out, filepath.Join(dir, ".styx")} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("%s written on refusal: %v", path, err)
+			}
+		}
+	})
+
 	t.Run("no engagement exits 1", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		t.Setenv("XDG_DATA_HOME", t.TempDir())
