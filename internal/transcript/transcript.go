@@ -141,7 +141,15 @@ func (b *Block) Toggle() { b.Expanded = !b.Expanded }
 // full transcript under the safety cap, and its report. Detail is reached by
 // printing more, not by toggling, so a committed block always prints expanded
 // and its printed form is final (ADR-0001; spec "scrollback is the pager").
-func (b *Block) Committed(s Style) []string { return b.flatten(s, true, false, "done") }
+// A block that never closed — a session that ended mid-run — keeps its
+// Running state, and its header says the run is incomplete rather than done.
+func (b *Block) Committed(s Style) []string {
+	status := "done"
+	if b.Running {
+		status = "incomplete"
+	}
+	return b.flatten(s, true, false, status)
+}
 
 // Live flattens the block for the live region: status names the run's state and
 // a live expanded block keeps only its recent tail, because the region is fixed
@@ -155,7 +163,13 @@ func (b *Block) flatten(s Style, expanded, live bool, status string) []string {
 	if expanded {
 		marker = "▾"
 	}
-	header := fmt.Sprintf("%s subagent %s · %s", marker, b.Role, status)
+	header := fmt.Sprintf("%s subagent %s", marker, b.Role)
+	// Run attribution keeps two runs of one role apart in the transcript, as
+	// they are in the JSONL (§9.5, docs/reports-and-viewer.md §6.5).
+	if b.RunID != "" && b.RunID != b.Role {
+		header += " · run " + b.RunID
+	}
+	header += " · " + status
 	if b.Preview != "" {
 		header += " · " + b.Preview
 	}
