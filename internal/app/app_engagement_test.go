@@ -67,6 +67,51 @@ func readAuditRecords(t *testing.T, dir string) []audit.Record {
 	return records
 }
 
+// TestEngagementSwitchWritesTheNewEngagementsNotes pins the switch path: the
+// teardown that makes the switch possible writes the first engagement's notes,
+// and the second engagement's notes are still written at its own end.
+func TestEngagementSwitchWritesTheNewEngagementsNotes(t *testing.T) {
+	dir := t.TempDir()
+	first := writeFile(t, dir, "first.yaml", inSessionEngagement)
+	second := writeFile(t, dir, "second.yaml",
+		strings.Replace(inSessionEngagement, "name: in-session", "name: second-engagement", 1))
+
+	opts := buildOptions(t, dir, fakemodel.New(fakemodel.WithTurns(fakemodel.Text("ok"))))
+	opts.Engagement = first
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v", err)
+	}
+
+	out, err := h.command("engagement", second)
+	if err != nil {
+		t.Fatalf("/engagement switch = %v", err)
+	}
+	if !strings.Contains(out, "engagement changed") || !strings.Contains(out, "second-engagement") {
+		t.Errorf("/engagement switch output = %q", out)
+	}
+	if err := h.Deactivate(); err != nil {
+		t.Fatalf("Deactivate() = %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	notes, err := memory.Load(dir)
+	if err != nil {
+		t.Fatalf("Load(STYX.md) = %v", err)
+	}
+	firstBlock := "- engagement: in-session"
+	secondBlock := "- engagement: second-engagement"
+	if got := strings.Count(notes, firstBlock); got != 1 {
+		t.Errorf("first engagement's notes = %d, want 1:\n%s", got, notes)
+	}
+	if got := strings.Count(notes, secondBlock); got != 1 {
+		t.Errorf("second engagement's notes = %d, want 1:\n%s", got, notes)
+	}
+	if strings.Index(notes, firstBlock) > strings.Index(notes, secondBlock) {
+		t.Errorf("engagement notes are out of order:\n%s", notes)
+	}
+}
+
 func TestInSessionEngagementActivationAndTeardown(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "engagement.yaml", inSessionEngagement)

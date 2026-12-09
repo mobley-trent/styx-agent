@@ -1164,8 +1164,12 @@ func (h *Harness) ActivateEngagement(ctx context.Context, path string) error {
 		return fmt.Errorf("styx: engagement activation failed: %w", err)
 	}
 
+	// A new activation is a new engagement with its own notes to write at
+	// its end. The switch that got here tore the previous one down and set
+	// notesWritten, so the flag is reset for the engagement that is starting.
 	h.mu.Lock()
 	h.engagementStart = h.now()
+	h.notesWritten = false
 	h.mu.Unlock()
 	h.emit(sessions.Event{Kind: sessions.KindEngagement, Engagement: eng.Name()})
 	return nil
