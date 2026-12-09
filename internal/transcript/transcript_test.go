@@ -46,6 +46,43 @@ func TestPlainEmitsNoStyling(t *testing.T) {
 	}
 }
 
+// TestCancelledSubagentBlockClosesWithItsReason pins §6.3's rendering: a
+// `cancel` event retires the run's block and prints it as cancelled with the
+// reason, not as a still-live run or a completed one.
+func TestCancelledSubagentBlockClosesWithItsReason(t *testing.T) {
+	w := transcript.New(transcript.NewPlain())
+	w.Width = 80
+	writeEvents(w,
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "r1", Detail: "start", Text: "work"},
+	)
+	if w.Block("r1") == nil {
+		t.Fatal("the started run has no live block")
+	}
+
+	committed := strings.Join(writeEvents(w, sessions.Event{
+		Kind:     sessions.KindSubagent,
+		Subagent: "coder",
+		RunID:    "r1",
+		Detail:   "cancel",
+		Failure:  "cancelled: engagement deactivated",
+	}), "\n")
+
+	for _, want := range []string{"subagent coder", "cancelled", "engagement deactivated"} {
+		if !strings.Contains(committed, want) {
+			t.Errorf("committed cancel block is missing %q:\n%s", want, committed)
+		}
+	}
+	if !strings.Contains(committed, "· cancelled ·") {
+		t.Errorf("the cancelled run's header does not say cancelled:\n%s", committed)
+	}
+	if strings.Contains(committed, "· done ·") {
+		t.Errorf("the cancelled run's header says done:\n%s", committed)
+	}
+	if w.Block("r1") != nil || len(w.Blocks()) != 0 {
+		t.Error("the cancelled block stayed in the live region")
+	}
+}
+
 // TestSubagentBlocksFoldByRunID covers §7's folding rule: two runs of one role
 // keep separate blocks, and the report lands in the block its run opened.
 func TestSubagentBlocksFoldByRunID(t *testing.T) {
