@@ -93,6 +93,12 @@ func View(opts ViewOptions) (string, error) {
 	}
 	writer.CommitPartial()
 	lines = append(lines, writer.Commit()...)
+	// A session that ended while a subagent run was open leaves its block in
+	// the writer's live region. The viewer has no live region to redraw, so it
+	// prints the block rather than dropping the run's persisted events (§6.2).
+	for _, block := range writer.Blocks() {
+		lines = append(lines, block.Committed(style)...)
+	}
 
 	if block := viewFindings(projectDir, events); len(block) > 0 {
 		lines = append(lines, "")

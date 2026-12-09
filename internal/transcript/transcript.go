@@ -141,7 +141,15 @@ func (b *Block) Toggle() { b.Expanded = !b.Expanded }
 // full transcript under the safety cap, and its report. Detail is reached by
 // printing more, not by toggling, so a committed block always prints expanded
 // and its printed form is final (ADR-0001; spec "scrollback is the pager").
-func (b *Block) Committed(s Style) []string { return b.flatten(s, true, false, "done") }
+// A block that never closed — a session that ended mid-run — keeps its
+// Running state, and its header says the run is incomplete rather than done.
+func (b *Block) Committed(s Style) []string {
+	status := "done"
+	if b.Running {
+		status = "incomplete"
+	}
+	return b.flatten(s, true, false, status)
+}
 
 // Live flattens the block for the live region: status names the run's state and
 // a live expanded block keeps only its recent tail, because the region is fixed

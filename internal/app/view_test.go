@@ -98,6 +98,37 @@ func TestViewRendersAFixtureSession(t *testing.T) {
 	}
 }
 
+// TestViewFlushesAnUnclosedSubagentBlock covers a session that ended mid-run:
+// the block is still in the writer's live region, and the viewer prints its
+// persisted events instead of dropping them.
+func TestViewFlushesAnUnclosedSubagentBlock(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	id, _ := writeViewSession(t, dir, []sessions.Event{
+		{Kind: sessions.KindUser, Text: "fingerprint the host"},
+		{Kind: sessions.KindSubagent, Subagent: "recon", RunID: "r1", Detail: "start", Text: "Fingerprint the host"},
+		{Kind: sessions.KindToolResult, Subagent: "recon", RunID: "r1", Tool: "bash", Result: "OpenSSH_8.9p1"},
+	})
+
+	out, err := View(ViewOptions{ProjectDir: dir, Argument: id})
+	if err != nil {
+		t.Fatalf("View() = %v", err)
+	}
+	for _, want := range []string{
+		"subagent recon · run r1 · incomplete",
+		"OpenSSH_8.9p1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view output is missing %q:\n%s", want, out)
+		}
+	}
+	// The preview repeats the run's last line; the body itself prints once.
+	if got := strings.Count(out, "\n    OpenSSH_8.9p1"); got != 1 {
+		t.Errorf("unclosed run body printed %d times, want once:\n%s", got, out)
+	}
+}
+
 // TestViewMalformedLineContinues covers §6.3: a damaged record is named and the
 // rest of the file still prints.
 func TestViewMalformedLineContinues(t *testing.T) {
