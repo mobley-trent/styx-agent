@@ -253,13 +253,23 @@ func (h *Harness) engagementCommand(arg string) (string, error) {
 		b.WriteString("\n\nactivate one with /engagement <file> (strict validation; a refusal leaves safe mode active)")
 		return b.String(), nil
 	}
+	// Activating onto a different file while an engagement is active is a gate
+	// transition: the old engagement is torn down first, which cancels every
+	// live run before the new authorization exists (§6.3).
+	switched := false
 	if _, eng := h.modeAndEngagement(); eng != nil {
-		return "", fmt.Errorf("an engagement is already active (%s); run /mode safe first", eng.Name())
+		if err := h.Deactivate(); err != nil {
+			return "", err
+		}
+		switched = true
 	}
 	if err := h.ActivateEngagement(context.Background(), arg); err != nil {
 		return "", err
 	}
 	_, eng := h.modeAndEngagement()
+	if switched {
+		return fmt.Sprintf("engagement changed: %s (prior engagement torn down; scope summary injected; egress allowlist programmed)", eng.Name()), nil
+	}
 	return fmt.Sprintf("engagement active: %s (scope summary injected; egress allowlist programmed)", eng.Name()), nil
 }
 

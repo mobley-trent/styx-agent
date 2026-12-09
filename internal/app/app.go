@@ -158,6 +158,9 @@ type Harness struct {
 	Tools *agent.Registry
 	// Loop is the agent loop.
 	Loop *agent.Loop
+	// subagents is the session's delegation runner. A gate transition cancels
+	// every live run through it (docs/specialist-subagents.md §6.3).
+	subagents *subagent.Runner
 	// Prompt is the byte-stable system prompt (§3.3).
 	Prompt string
 	// WorkDir is the project root.
@@ -873,6 +876,7 @@ func (h *Harness) configure() error {
 	h.Prompt = prompt
 	h.Engine = engine
 	h.Tools = tools
+	h.subagents = dispatcher
 	h.packs = selection
 	h.container = container
 	h.browserDriver = browserDriver
@@ -1143,6 +1147,10 @@ func (h *Harness) ActivateEngagement(ctx context.Context, path string) error {
 		return err
 	}
 
+	// The gate transition cancels every live run: a run never survives a
+	// change to the authorization it was dispatched under (§6.3).
+	h.cancelSubagentRuns("engagement changed")
+
 	h.mu.Lock()
 	h.Engagement = eng
 	h.mu.Unlock()
@@ -1176,6 +1184,12 @@ func (h *Harness) Deactivate() error {
 		return nil
 	}
 
+	// The gate transition cancels every live run before the mode teardown: a
+	// run must not spend its remaining turns discovering denial after denial
+	// while its frame still describes an engagement that no longer exists
+	// (§6.3). The cancellation is a session event, not an audit record.
+	h.cancelSubagentRuns("engagement deactivated")
+
 	var errs []error
 	if err := h.writeEngagementNotes(eng); err != nil {
 		errs = append(errs, err)
@@ -1185,6 +1199,18 @@ func (h *Harness) Deactivate() error {
 	}
 	h.emit(sessions.Event{Kind: sessions.KindEngagement, Detail: "safe mode: engagement " + eng.Name() + " torn down"})
 	return errors.Join(errs...)
+}
+
+// cancelSubagentRuns cancels every live subagent run on a gate transition
+// (docs/specialist-subagents.md §6.3). The runner the session was configured
+// with holds them; a rebuild during the transition replaces it afterwards.
+func (h *Harness) cancelSubagentRuns(reason string) {
+	h.mu.Lock()
+	runner := h.subagents
+	h.mu.Unlock()
+	if runner != nil {
+		runner.CancelAll(reason)
+	}
 }
 
 // writeEngagementNotes appends the engagement's structured notes to STYX.md

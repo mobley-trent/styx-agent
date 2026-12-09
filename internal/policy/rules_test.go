@@ -139,6 +139,9 @@ func TestDefaultRules(t *testing.T) {
 		{name: "safe: web_fetch prompts", mode: ModeSafe, tool: "web_fetch", want: VerdictPrompt},
 		{name: "safe: ssh_logs prompts", mode: ModeSafe, tool: "ssh_logs", want: VerdictPrompt},
 		{name: "safe: subagent dispatch prompts", mode: ModeSafe, tool: "dispatch_subagent", want: VerdictPrompt},
+		// Delegation authorizes nothing, so engagement mode allows and audits
+		// it (ADR-0016, docs/specialist-subagents.md §6.2).
+		{name: "engagement: subagent dispatch allows", mode: ModeEngagement, tool: "dispatch_subagent", want: VerdictAllow},
 		{name: "safe: skill allows", mode: ModeSafe, tool: "skill", want: VerdictAllow},
 		{name: "safe: unknown tool falls to default prompt", mode: ModeSafe, tool: "mcp__unknown", want: VerdictPrompt},
 
@@ -191,12 +194,13 @@ func TestDefaultRules(t *testing.T) {
 		})
 	}
 
-	// The tables are identical rule for rule, with one deliberate exception:
+	// The tables are identical rule for rule, with two deliberate exceptions:
 	// the engagement-state surface and the parser tools that write it, which
 	// safe mode denies because there is no store to touch
-	// (docs/engagement-state.md §7, docs/parser-tool-contracts.md §9).
-	// Everything else holds the §6.2 invariant that the mode flag alone widens
-	// nothing.
+	// (docs/engagement-state.md §7, docs/parser-tool-contracts.md §9), and
+	// delegation, which safe mode prompts and engagement mode allows
+	// (ADR-0016). Everything else holds the §6.2 invariant that the mode flag
+	// alone widens nothing.
 	safe := DefaultRules(ModeSafe)
 	eng := DefaultRules(ModeEngagement)
 	if len(safe.Rules) != len(eng.Rules) {
@@ -206,12 +210,19 @@ func TestDefaultRules(t *testing.T) {
 		if safe.Rules[i] == eng.Rules[i] {
 			continue
 		}
-		if !isStateTool(safe.Rules[i].Tool) {
+		switch {
+		case isStateTool(safe.Rules[i].Tool):
+			if safe.Rules[i].Action != VerdictDeny || eng.Rules[i].Action != VerdictAllow {
+				t.Errorf("state rule %d = %v in safe mode, %v in engagement mode; want deny then allow",
+					i, safe.Rules[i].Action, eng.Rules[i].Action)
+			}
+		case safe.Rules[i].Tool == "dispatch_subagent":
+			if safe.Rules[i].Action != VerdictPrompt || eng.Rules[i].Action != VerdictAllow {
+				t.Errorf("delegation rule %d = %v in safe mode, %v in engagement mode; want prompt then allow",
+					i, safe.Rules[i].Action, eng.Rules[i].Action)
+			}
+		default:
 			t.Errorf("default table rule %d differs between modes: %+v vs %+v", i, safe.Rules[i], eng.Rules[i])
-		}
-		if safe.Rules[i].Action != VerdictDeny || eng.Rules[i].Action != VerdictAllow {
-			t.Errorf("state rule %d = %v in safe mode, %v in engagement mode; want deny then allow",
-				i, safe.Rules[i].Action, eng.Rules[i].Action)
 		}
 	}
 }

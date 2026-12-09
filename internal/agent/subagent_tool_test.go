@@ -73,6 +73,50 @@ func (p *capturingPrompter) Prompt(_ context.Context, req PromptRequest) (Decisi
 	return DecisionDeny, nil
 }
 
+// TestNonInteractiveDelegationFollowsTheMode pins ADR-0016: with no operator,
+// a safe-mode dispatch meets the prompt (a denial) and never runs, while an
+// engagement-mode dispatch is allowed and audited.
+func TestNonInteractiveDelegationFollowsTheMode(t *testing.T) {
+	tests := []struct {
+		name string
+		mode policy.Mode
+		want bool
+	}{
+		{name: "non-interactive safe mode does not dispatch", mode: policy.ModeSafe, want: false},
+		{name: "non-interactive engagement run dispatches", mode: policy.ModeEngagement, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &recordingDispatcher{report: "the report"}
+			fake := fakemodel.New(fakemodel.WithTurns(
+				fakemodel.ToolCalls(fakemodel.Call("d1", "dispatch_subagent", `{"role":"coder","task":"work"}`)),
+				fakemodel.Text("done"),
+			))
+			var auditBuf bytes.Buffer
+			loop := NewLoop(fake, mustRegistry(t, DispatchSubagentTool(d)), mustEngine(t, tt.mode),
+				audit.NewWriter(&auditBuf), testSystemPrompt, WithNoOperator())
+
+			if _, err := loop.Run(context.Background(), nil, "delegate"); err != nil {
+				t.Fatalf("Run() = %v, want nil", err)
+			}
+			if got := d.got.Role != ""; got != tt.want {
+				t.Errorf("dispatched = %v, want %v", got, tt.want)
+			}
+			records := auditRecords(t, &auditBuf)
+			if len(records) != 1 {
+				t.Fatalf("audit records = %+v, want the dispatch audited", records)
+			}
+			wantVerdict := audit.VerdictDeny
+			if tt.want {
+				wantVerdict = audit.VerdictAllow
+			}
+			if records[0].Verdict != wantVerdict {
+				t.Errorf("dispatch verdict = %v, want %v", records[0].Verdict, wantVerdict)
+			}
+		})
+	}
+}
+
 func TestLoopAttributesSubagentActivity(t *testing.T) {
 	ran := errors.New("the tool must not run")
 	tool := testTool("risky", func(context.Context, map[string]any) (string, error) { return "", ran })

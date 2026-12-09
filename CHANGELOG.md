@@ -12,6 +12,17 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Subagent runs are bounded at four concurrent runs (`subagent.DefaultMaxConcurrentRuns`),
+  overridable through the `Runner` config with no new YAML key. A dispatch past the cap waits,
+  first in first out, so a wider fan-out completes in waves; a queued dispatch honours its turn's
+  cancellation and never starts a run nobody awaits. The cap bounds runs, not calls, and holds
+  with or without the budget cap. A gate transition — `/mode safe`, or `/engagement` onto a
+  different file — cancels every live and queued run: the run closes with a `cancel` session
+  event naming the transition, its pending dispatch returns that error, and no state write
+  follows. The audit keeps the calls the run made up to that point. Delegation's verdict is now
+  mode-dependent (`prompt` in safe mode, `allow` and audited in engagement mode), so a
+  non-interactive engagement run can fan out while a non-interactive safe-mode run still cannot.
+  (#167)
 - Four specialist subagent presets join the registry — `webapp` (HTTP-only web application testing),
   `identity` (AD enumeration and the path into the domain), `post-exploit` (privesc, movement, and
   documentation), and `critic` (a read-only, advisory judge of the record) — and every run dispatched

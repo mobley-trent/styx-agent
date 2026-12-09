@@ -36,7 +36,7 @@ const dispatchSubagentSchema = `{
   "properties": {
     "role": {
       "type": "string",
-      "description": "Role preset to run: coder, recon, exploit-dev, or log-triage."
+      "description": "Role preset to run: coder, recon, exploit-dev, log-triage, webapp, identity, post-exploit, or critic."
     },
     "task": {
       "type": "string",
