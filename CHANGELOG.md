@@ -22,7 +22,10 @@ file — is documented in [RELEASING.md](RELEASING.md).
   also need `exploit_allowed`. `critic` receives the read-only state bundle (`state_query`,
   `attack_path_suggest`, `exploit_plan_suggest`), so it cannot write the record even by
   mis-declaration, and the network class is derived from the allowlist over the `browser_*`,
-  `proxy_*`, and `web_search` reach tools. (#166)
+  `proxy_*`, and `web_search` reach tools. `webapp` names tools that are not registered yet, so it
+  cannot dispatch until #171 adds `web_search` and #184 adds `proxy_history`, `proxy_exchange`, and
+  `proxy_replay`: `dispatch_subagent` refuses it with `tool "web_search" is not in this session's
+  tool set`, and after #171 it would name `proxy_history`. Its other tools are registered. (#166)
 - `styx view <session-id | path.jsonl>` prints one session offline as plain text on stdout — no
   server, pager process, interactivity, or filters; the terminal is the pager and `grep` is the
   filter. A `.jsonl` path opens that file, anything else resolves through the session store for the
