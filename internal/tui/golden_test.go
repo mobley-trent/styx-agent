@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bufio"
 	"encoding/json"
 	"flag"
 	"os"
@@ -32,17 +31,14 @@ const (
 func readTranscriptFixture(t *testing.T) []sessions.Event {
 	t.Helper()
 	//nolint:gosec // the fixture path is a constant this test owns.
-	f, err := os.Open(transcriptFixture)
+	data, err := os.ReadFile(transcriptFixture)
 	if err != nil {
-		t.Fatalf("open fixture %s: %v", transcriptFixture, err)
+		t.Fatalf("read fixture %s: %v", transcriptFixture, err)
 	}
-	defer f.Close()
 
 	var events []sessions.Event
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -51,9 +47,6 @@ func readTranscriptFixture(t *testing.T) []sessions.Event {
 			t.Fatalf("decode fixture line %q: %v", line, err)
 		}
 		events = append(events, ev)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("read fixture %s: %v", transcriptFixture, err)
 	}
 	if len(events) == 0 {
 		t.Fatalf("fixture %s holds no events", transcriptFixture)

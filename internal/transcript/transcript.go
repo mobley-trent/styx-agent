@@ -10,14 +10,17 @@ import (
 )
 
 const (
-	// PrintLineCap and PrintByteCap are the safety cap on detail committed to
-	// scrollback — tool results, diffs, and subagent transcripts. Detail prints
+	// PrintLineCap is the most lines of one detail block committed to
+	// scrollback: tool results, diffs, and subagent transcripts. Detail prints
 	// in full, so the terminal is the pager; the cap is generous and exists only
 	// so one pathological output (a multi-megabyte read, say) cannot flood the
 	// scrollback. Past the cap the detail elides behind a marker, and the
 	// session JSONL still holds the whole event (docs/tui-parity.md,
 	// "scrollback is the pager").
 	PrintLineCap = 2000
+	// PrintByteCap is the most bytes of one detail block committed to
+	// scrollback. It guards the case the line cap cannot: one enormous line
+	// would still flood the scrollback if only its line count were bounded.
 	PrintByteCap = 256 << 10
 	// LiveTranscriptLines is the most transcript lines a still-live subagent
 	// block renders in the live region. The live region is fixed and shallow,
