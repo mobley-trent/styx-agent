@@ -35,6 +35,7 @@ type Server struct {
 	handler     Handler
 	sessions    []*mcp.ServerSession
 	live        []*mcp.Server
+	sharedOnce  sync.Once
 	shared      *mcp.Server
 	lastSession *mcp.ServerSession
 }
@@ -80,16 +81,8 @@ func (s *Server) AskRoots(ctx context.Context) error {
 // server instance serves every session, like a real server process, so a tool
 // added later is announced on the connection that is open.
 func (s *Server) Handler() http.Handler {
-	s.mu.Lock()
-	shared := s.shared
-	s.mu.Unlock()
-	if shared == nil {
-		shared = s.newServer()
-		s.mu.Lock()
-		s.shared = shared
-		s.mu.Unlock()
-	}
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return shared }, nil)
+	s.sharedOnce.Do(func() { s.shared = s.newServer() })
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.shared }, nil)
 }
 
 // SetHandler installs the tool-call handler.

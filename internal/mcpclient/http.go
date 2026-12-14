@@ -11,7 +11,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,25 +32,19 @@ var (
 // same Connector seam, so the app and the tests swap transports, never the
 // manager.
 //
-// It also remembers the last authorization answer per server: a discovery call
-// that returns 401 fails in the manager after Connect, where only the
-// connector can still see the response status.
+// It also remembers each server's last connection, because two answers a call
+// needs are visible only here: a discovery call that returns 401 fails in the
+// manager after Connect, and a body the cap cut leaves no result behind.
 type HTTPConnector struct {
-	mu   sync.Mutex
-	last map[string]*responseStatus
-	// caps is the last connection's response cap per server, so a call that
-	// the cap cut can say so (docs/mcp-remote-and-oauth.md §3).
-	caps map[string]*responseCap
+	mu     sync.Mutex
+	states map[string]*connState
 }
 
 // NewHTTPConnector builds the remote connector. One connector serves every
 // configured server; each connection gets its own HTTP client built from that
 // entry's limits.
 func NewHTTPConnector() *HTTPConnector {
-	return &HTTPConnector{
-		last: map[string]*responseStatus{},
-		caps: map[string]*responseCap{},
-	}
+	return &HTTPConnector{states: map[string]*connState{}}
 }
 
 // Connect dials one remote server, initializes the session, and returns it.
@@ -66,11 +59,9 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 			return nil, fmt.Errorf("%w: %s is unset", ErrAuthFailed, srv.TokenEnv)
 		}
 	}
-	status := &responseStatus{host: hostOf(srv.URL)}
-	state := &responseCap{limit: srv.MaxResponseBytes}
+	state := &connState{host: hostOf(srv.URL), limit: srv.MaxResponseBytes}
 	h.mu.Lock()
-	h.last[srv.Name] = status
-	h.caps[srv.Name] = state
+	h.states[srv.Name] = state
 	h.mu.Unlock()
 
 	opts := &mcp.ClientOptions{
@@ -99,16 +90,12 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 
 	// The transport detaches its connection context from this one, so a
 	// timeout here bounds only the handshake (§2 connect_timeout).
-	connectTimeout := srv.ConnectTimeout
-	if connectTimeout <= 0 {
-		connectTimeout = 10 * time.Second
-	}
-	connectCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	connectCtx, cancel := context.WithTimeout(ctx, connectTimeout(srv))
 	defer cancel()
 
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:   srv.URL,
-		HTTPClient: newHTTPClient(srv, token, status, state),
+		HTTPClient: newHTTPClient(srv, token, state),
 		MaxRetries: srv.MaxRetries,
 		// One cap bounds one response body and one SSE event. The body cap
 		// cannot bound the long-lived notification stream (it spans the
@@ -118,7 +105,7 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 	}
 	session, err := client.Connect(connectCtx, transport, nil)
 	if err != nil {
-		if authErr := status.error(); authErr != nil {
+		if authErr := state.authError(); authErr != nil {
 			return nil, authErr
 		}
 		return nil, err
@@ -147,75 +134,93 @@ func refuseServerRequests(refused func(method string)) mcp.Middleware {
 	}
 }
 
+// AuthError reports the authorization verdict of that server's last
+// connection, or nil when the server did not reject the request.
+func (h *HTTPConnector) AuthError(server string) error {
+	if state := h.state(server); state != nil {
+		return state.authError()
+	}
+	return nil
+}
+
 // Truncation reports the cap of that server's last connection and whether a
 // response body was cut at it since the last ResetTruncation.
 func (h *HTTPConnector) Truncation(server string) (int, bool) {
-	h.mu.Lock()
-	state := h.caps[server]
-	h.mu.Unlock()
-	if state == nil {
-		return 0, false
+	if state := h.state(server); state != nil {
+		return state.truncation()
 	}
-	return state.state()
+	return 0, false
 }
 
 // ResetTruncation clears that server's cut flag before a call, so each tool
 // result reports its own truncation and no earlier one.
 func (h *HTTPConnector) ResetTruncation(server string) {
-	h.mu.Lock()
-	state := h.caps[server]
-	h.mu.Unlock()
-	if state != nil {
-		state.reset()
+	if state := h.state(server); state != nil {
+		state.resetCut()
 	}
 }
 
-// responseCap is one connection's response cap and whether it bit.
-type responseCap struct {
+// state returns that server's last connection state, or nil.
+func (h *HTTPConnector) state(server string) *connState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.states[server]
+}
+
+// connState is what the round trips of one connection recorded: its host for
+// error messages, its response cap, the last authorization answer, and whether
+// the cap cut a body.
+type connState struct {
+	host  string
 	limit int
 
-	mu  sync.Mutex
-	cut bool
+	mu   sync.Mutex
+	code int
+	cut  bool
 }
 
-func (c *responseCap) record() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cut = true
-}
-
-func (c *responseCap) reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cut = false
-}
-
-func (c *responseCap) state() (int, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.limit, c.cut
-}
-
-// AuthError reports the authorization verdict of that server's last
-// connection, or nil when the server did not reject the request.
-func (h *HTTPConnector) AuthError(server string) error {
-	h.mu.Lock()
-	status := h.last[server]
-	h.mu.Unlock()
-	if status == nil {
+// authError reports the last response as an authorization verdict, or nil.
+func (s *connState) authError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.code != http.StatusUnauthorized && s.code != http.StatusForbidden {
 		return nil
 	}
-	return status.error()
+	return fmt.Errorf("%w: %s rejected the request with HTTP %d", ErrAuthRequired, s.host, s.code)
+}
+
+// recordResponse remembers a 401 or 403 from any request on the connection.
+func (s *connState) recordResponse(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.code = code
+}
+
+// cutBody records that a response body stopped at the cap.
+func (s *connState) cutBody() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cut = true
+}
+
+func (s *connState) resetCut() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cut = false
+}
+
+// truncation reports the cap and whether a body was cut at it since the reset.
+func (s *connState) truncation() (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limit, s.cut
 }
 
 // newHTTPClient builds one server's HTTP client from its limits, never
 // http.DefaultClient (docs/mcp-remote-and-oauth.md §4): the entry's timeouts,
 // the response cap, and no redirect following.
-func newHTTPClient(srv Server, token string, status *responseStatus, state *responseCap) *http.Client {
-	dialTimeout := srv.ConnectTimeout
-	if dialTimeout <= 0 {
-		dialTimeout = 10 * time.Second
-	}
+func newHTTPClient(srv Server, token string, state *connState) *http.Client {
+	dialTimeout := connectTimeout(srv)
 	// No proxy: HTTP_PROXY and HTTPS_PROXY are deliberately not consulted in
 	// v1.3, because harness-side egress is its own trust decision (§16).
 	base := &http.Transport{
@@ -230,12 +235,9 @@ func newHTTPClient(srv Server, token string, status *responseStatus, state *resp
 	if token != "" {
 		rt = bearerTransport{next: rt, token: token}
 	}
-	rt = &statusRecorder{next: rt, status: status}
+	rt = &statusRecorder{next: rt, state: state}
 
-	timeout := srv.Timeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
+	timeout := requestTimeout(srv)
 	return &http.Client{
 		Transport: rt,
 		Timeout:   timeout,
@@ -247,29 +249,10 @@ func newHTTPClient(srv Server, token string, status *responseStatus, state *resp
 	}
 }
 
-// responseStatus is one connection's last authorization answer, recorded by the
-// HTTP round trip that saw it.
-type responseStatus struct {
-	host string
-
-	mu   sync.Mutex
-	code int
-}
-
-// error reports the response as an authorization verdict, or nil.
-func (s *responseStatus) error() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.code != http.StatusUnauthorized && s.code != http.StatusForbidden {
-		return nil
-	}
-	return fmt.Errorf("%w: %s rejected the request with HTTP %d", ErrAuthRequired, s.host, s.code)
-}
-
 // statusRecorder records a 401 or 403 from any request on the connection.
 type statusRecorder struct {
-	next   http.RoundTripper
-	status *responseStatus
+	next  http.RoundTripper
+	state *connState
 }
 
 func (r *statusRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -278,9 +261,7 @@ func (r *statusRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		r.status.mu.Lock()
-		r.status.code = resp.StatusCode
-		r.status.mu.Unlock()
+		r.state.recordResponse(resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -305,7 +286,7 @@ func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 type capTransport struct {
 	next  http.RoundTripper
 	max   int64
-	state *responseCap
+	state *connState
 }
 
 func (t capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -323,14 +304,12 @@ func (t capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 type cappedBody struct {
 	io.ReadCloser
 	remaining int64
-	state     *responseCap
+	state     *connState
 }
 
 func (c *cappedBody) Read(p []byte) (int, error) {
 	if c.remaining <= 0 {
-		if c.state != nil {
-			c.state.record()
-		}
+		c.state.cutBody()
 		return 0, io.EOF
 	}
 	if int64(len(p)) > c.remaining {

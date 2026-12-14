@@ -90,6 +90,22 @@ type Server struct {
 // IsHTTP reports whether the server is reached over streamable HTTP.
 func (s Server) IsHTTP() bool { return strings.TrimSpace(s.URL) != "" }
 
+// connectTimeout is the entry's connect_timeout, or the §2 default.
+func connectTimeout(srv Server) time.Duration {
+	if srv.ConnectTimeout > 0 {
+		return srv.ConnectTimeout
+	}
+	return 10 * time.Second
+}
+
+// requestTimeout is the entry's timeout, or the §2 default.
+func requestTimeout(srv Server) time.Duration {
+	if srv.Timeout > 0 {
+		return srv.Timeout
+	}
+	return 30 * time.Second
+}
+
 // Hooks are the callbacks a connector may report through (docs/mcp-remote-and-
 // oauth.md §4, §11). A nil field drops the report.
 type Hooks struct {
@@ -181,13 +197,12 @@ type Manager struct {
 	emit          func(Event)
 	connector     Connector
 	httpConnector Connector
-	// httpAuth answers an authorization question after a discovery call
-	// failed. It is nil when the HTTP connector was substituted or never used.
-	httpAuth interface{ AuthError(string) error }
-	// httpCap reports whether the remote connector's response cap cut a body,
-	// so a truncated result can say so (§3). It is nil in the same cases as
-	// httpAuth.
-	httpCap interface {
+	// remote is the shipped HTTP connector's per-server state, asked for the two
+	// answers only it can give: an authorization verdict after a discovery call
+	// failed (§9), and whether the response cap cut a body so the result can
+	// say so (§3). It is nil when the HTTP connector was substituted.
+	remote interface {
+		AuthError(server string) error
 		Truncation(server string) (limit int, cut bool)
 		ResetTruncation(server string)
 	}
@@ -225,8 +240,7 @@ func WithHTTPConnector(c Connector) Option {
 			// A substituted connector has its own failure semantics: the
 			// manager no longer asks the shipped one for an auth verdict or a
 			// truncation.
-			m.httpAuth = nil
-			m.httpCap = nil
+			m.remote = nil
 		}
 	}
 }
@@ -242,8 +256,7 @@ func New(opts ...Option) *Manager {
 		requestNoted:  map[string]bool{},
 		emit:          func(Event) {},
 		httpConnector: httpConnector.Connect,
-		httpAuth:      httpConnector,
-		httpCap:       httpConnector,
+		remote:        httpConnector,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -366,8 +379,8 @@ func (m *Manager) recordFailure(server, stage string, err error) {
 	}
 	// A discovery call fails in the manager, after the connector returned, so
 	// ask the connector whether the last answer was an authorization refusal.
-	if m.httpAuth != nil {
-		if authErr := m.httpAuth.AuthError(server); authErr != nil {
+	if m.remote != nil {
+		if authErr := m.remote.AuthError(server); authErr != nil {
 			m.authRequired(server, stage, authErr)
 			return
 		}
@@ -557,8 +570,8 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 	if args == nil {
 		args = map[string]any{}
 	}
-	if m.httpCap != nil {
-		m.httpCap.ResetTruncation(server)
+	if m.remote != nil {
+		m.remote.ResetTruncation(server)
 	}
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
@@ -592,10 +605,10 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 // not, so its error text is the only signal that the cap, and not the network,
 // ended the response.
 func (m *Manager) truncation(server string, err error) (int, bool) {
-	if m.httpCap == nil {
+	if m.remote == nil {
 		return 0, false
 	}
-	limit, cut := m.httpCap.Truncation(server)
+	limit, cut := m.remote.Truncation(server)
 	if cut {
 		return limit, true
 	}
@@ -651,10 +664,7 @@ func (m *Manager) refreshTools(server string) {
 		return
 	}
 
-	timeout := srv.Timeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
+	timeout := requestTimeout(srv)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
