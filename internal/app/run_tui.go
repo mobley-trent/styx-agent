@@ -120,29 +120,7 @@ func runTUI(ctx context.Context, h *Harness) error {
 	})
 
 	program = tea.NewProgram(model, tea.WithContext(runCtx))
-
-	// Session events reach the program through a pump goroutine. The program's
-	// message channel is unbuffered, and a slash command runs inside the
-	// program's own update loop: a /mode switch emits events from that loop,
-	// so an emit that called Send directly would wait for the loop it is
-	// blocking. The pump keeps every emit non-blocking and preserves order.
-	events := make(chan sessions.Event, 256)
-	go func() {
-		for {
-			select {
-			case ev := <-events:
-				program.Send(tui.EventMsg{Event: ev})
-			case <-runCtx.Done():
-				return
-			}
-		}
-	}()
-	h.setUI(func(ev sessions.Event) {
-		select {
-		case events <- ev:
-		case <-runCtx.Done():
-		}
-	})
+	h.setUI(pumpEvents(runCtx, func(msg tui.EventMsg) { program.Send(msg) }))
 	h.setPromptUI(func(msg tui.PromptMsg) { program.Send(msg) })
 	h.setSubmitter(submit)
 	// The opt-out update notifier makes its single releases fetch once, in the
@@ -175,6 +153,37 @@ func terminalWidth(w io.Writer) (int, bool) {
 		return 0, false
 	}
 	return width, true
+}
+
+// eventPumpDepth bounds the events queued between the harness and the
+// program. A mode switch emits a handful; the room is only there so an emit
+// never waits on the read loop.
+const eventPumpDepth = 256
+
+// pumpEvents returns the sink the harness installs for session events, and
+// delivers them to send from its own goroutine. The program's message channel
+// is unbuffered, and a slash command runs inside the program's update loop: a
+// /mode switch emits events from that loop, so calling send directly would
+// wait for the loop it is blocking. The pump keeps every emit non-blocking and
+// preserves the events' order.
+func pumpEvents(ctx context.Context, send func(tui.EventMsg)) func(sessions.Event) {
+	events := make(chan sessions.Event, eventPumpDepth)
+	go func() {
+		for {
+			select {
+			case ev := <-events:
+				send(tui.EventMsg{Event: ev})
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func(ev sessions.Event) {
+		select {
+		case events <- ev:
+		case <-ctx.Done():
+		}
+	}
 }
 
 // command handles a slash command line: a registry command (aliases included),

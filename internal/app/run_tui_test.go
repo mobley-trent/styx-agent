@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/mobley-trent/styx-agent/internal/sessions"
+	"github.com/mobley-trent/styx-agent/internal/tui"
 )
 
 // The TUI's Escape key aborts the in-flight turn through turnRunner: the turn
@@ -127,6 +130,50 @@ func TestTurnRunnerInterruptWhileIdleIsNoop(t *testing.T) {
 		t.Fatal("the turn did not run")
 	}
 	waitIdle(t, turns)
+}
+
+// A slash command runs on the program's own update loop, and /mode safe emits
+// session events. The program's message channel is unbuffered, so an emit that
+// sent directly would wait for the loop it is blocking — a mode switch froze
+// the TUI this way. The sink here stands in for program.Send: it is not read
+// until the test opens the gate, exactly like a loop busy with a command.
+func TestEventPumpKeepsEmitsOffTheReadLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	release := make(chan struct{})
+	received := make(chan tui.EventMsg, 4)
+	emit := pumpEvents(ctx, func(msg tui.EventMsg) {
+		<-release
+		received <- msg
+	})
+
+	emitted := make(chan struct{})
+	go func() {
+		emit(sessions.Event{Kind: sessions.KindEngagement, Engagement: "first"})
+		emit(sessions.Event{Kind: sessions.KindEngagement, Engagement: "second"})
+		close(emitted)
+	}()
+
+	select {
+	case <-emitted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("emit blocked while the read loop was busy: a slash command that emits would freeze the TUI")
+	}
+
+	// The loop is free again: both events arrive, in the order they were
+	// emitted, so ordering is not traded for not blocking.
+	close(release)
+	for _, want := range []string{"first", "second"} {
+		select {
+		case msg := <-received:
+			if msg.Event.Kind != sessions.KindEngagement || msg.Event.Engagement != want {
+				t.Errorf("received %v %q, want engagement %q in order", msg.Event.Kind, msg.Event.Engagement, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the pump never delivered %q", want)
+		}
+	}
 }
 
 // waitIdle blocks until the runner reports no turn in flight.
