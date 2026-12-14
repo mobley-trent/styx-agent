@@ -30,12 +30,13 @@ type Server struct {
 	// Name is the server's identity in the MCP handshake.
 	Name string
 
-	mu       sync.Mutex
-	tools    map[string]*mcp.Tool
-	handler  Handler
-	sessions []*mcp.ServerSession
-	live     []*mcp.Server
-	shared   *mcp.Server
+	mu          sync.Mutex
+	tools       map[string]*mcp.Tool
+	handler     Handler
+	sessions    []*mcp.ServerSession
+	live        []*mcp.Server
+	shared      *mcp.Server
+	lastSession *mcp.ServerSession
 }
 
 // New builds an empty fake server. Register tools with AddTool; a call with no
@@ -57,6 +58,21 @@ func (s *Server) AddTool(name, description string, schema any) {
 	for _, server := range live {
 		server.AddTool(tool, s.toolHandler(handler))
 	}
+}
+
+// AskRoots sends a server-initiated roots/list request on the most recent
+// connection and returns the client's answer. It is how a test proves styx
+// refuses server-initiated requests: a refusal comes back as an error.
+func (s *Server) AskRoots(ctx context.Context) error {
+	s.mu.Lock()
+	session := s.lastSession
+	s.mu.Unlock()
+	if session == nil {
+		return errors.New("fakeserver: no connected session")
+	}
+	//nolint:staticcheck // refusing a deprecated server-initiated request is exactly what the test proves.
+	_, err := session.ListRoots(ctx, nil)
+	return err
 }
 
 // Handler serves this fake server over the real streamable-HTTP transport, for
@@ -140,6 +156,11 @@ func (s *Server) Disconnect() {
 // toolHandler adapts the scripted handler to the SDK's handler shape.
 func (s *Server) toolHandler(handler Handler) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.Session != nil {
+			s.mu.Lock()
+			s.lastSession = req.Session
+			s.mu.Unlock()
+		}
 		args := map[string]any{}
 		if len(req.Params.Arguments) > 0 {
 			if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {

@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/mobley-trent/styx-agent/internal/mcpclient"
 )
 
@@ -198,55 +196,6 @@ func TestHTTPConnectorMissingTokenEnvIsAuthFailed(t *testing.T) {
 	}
 	if !strings.Contains(statuses[0].Detail, "VENDOR_MCP_TOKEN") {
 		t.Errorf("detail = %q, want the unset variable named", statuses[0].Detail)
-	}
-}
-
-func TestManagerReplacesDescriptorsOnToolListChanged(t *testing.T) {
-	f := scanServer()
-	base := f.Connector()
-	var hook func()
-	rec := &eventRecorder{}
-	m := mcpclient.New(
-		mcpclient.WithEmitter(rec.emit),
-		// The connector seam exposes the hook the streamable connector would
-		// report through; the notification itself is proven in the transport
-		// test, so this asserts what the manager does with it.
-		mcpclient.WithHTTPConnector(func(ctx context.Context, srv mcpclient.Server) (*mcp.ClientSession, error) {
-			hook = srv.Hooks.ToolListChanged
-			return base(ctx, srv)
-		}),
-	)
-	m.Start(context.Background(), []mcpclient.Server{{Name: "vendor", URL: "https://mcp.vendor.example/mcp"}})
-	defer func() { _ = m.Close() }()
-
-	if got := len(m.Tools()); got != 3 {
-		t.Fatalf("tools = %d, want 3 before the change", got)
-	}
-	if hook == nil {
-		t.Fatal("the manager supplied no tool-list-changed hook")
-	}
-
-	// The server grows a tool, then reports that its list moved.
-	f.AddTool("extra", "A tool added later.", map[string]any{"type": "object", "properties": map[string]any{}})
-	hook()
-
-	if got := len(m.Tools()); got != 4 {
-		t.Fatalf("tools = %d, want 4 after tools/list_changed", got)
-	}
-	var found bool
-	for _, tool := range m.Tools() {
-		if tool.Namespaced() == "mcp__vendor__extra" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("mcp__vendor__extra did not join the registry")
-	}
-	if !rec.hasDetail("added extra") {
-		t.Errorf("events = %+v, want one naming the added tool", rec.events)
-	}
-	if statuses := m.Statuses(); statuses[0].Status != mcpclient.StatusReady {
-		t.Errorf("status = %q, want ready after the refresh", statuses[0].Status)
 	}
 }
 

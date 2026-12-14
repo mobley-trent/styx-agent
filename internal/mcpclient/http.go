@@ -68,24 +68,29 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 	opts := &mcp.ClientOptions{
 		// An empty capability set overrides the SDK's historical default (roots
 		// with listChanged): styx advertises no roots, sampling, or elicitation,
-		// because it answers none of them (see refusingTransport). It still
-		// handles notifications/tools/list_changed, which is not a capability
-		// the client declares.
+		// because it answers none of them (see the middleware below).
 		Capabilities: &mcp.ClientCapabilities{},
 	}
-
-	transport := mcp.Transport(&mcp.StreamableClientTransport{
-		Endpoint:     srv.URL,
-		HTTPClient:   newHTTPClient(srv, token, status),
-		MaxRetries:   srv.MaxRetries,
-		MaxEventSize: srv.MaxResponseBytes,
-	})
-	transport = refusingTransport{
-		inner:           transport,
-		refused:         srv.Hooks.ServerRequest,
-		toolListChanged: srv.Hooks.ToolListChanged,
+	if srv.Hooks.ToolListChanged != nil {
+		// The SDK opens its notification subscription only when it has a
+		// handler for tools/list_changed, so the handler is what makes §11
+		// reachable at all.
+		opts.ToolListChangedHandler = func(context.Context, *mcp.ToolListChangedRequest) {
+			srv.Hooks.ToolListChanged()
+		}
 	}
 
+	client := mcp.NewClient(&mcp.Implementation{Name: "styx", Version: "1"}, opts)
+	if srv.Hooks.ServerRequest != nil {
+		// A receiving middleware is the one seam that sees a server-initiated
+		// request without replacing the connection. Wrapping the connection
+		// would hide the transport's own session hook, and the transport would
+		// then never open the stream its notifications arrive on.
+		client.AddReceivingMiddleware(refuseServerRequests(srv.Hooks.ServerRequest))
+	}
+
+	// The transport detaches its connection context from this one, so a
+	// timeout here bounds only the handshake (§2 connect_timeout).
 	connectTimeout := srv.ConnectTimeout
 	if connectTimeout <= 0 {
 		connectTimeout = 10 * time.Second
@@ -93,7 +98,12 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 	connectCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "styx", Version: "1"}, opts)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:     srv.URL,
+		HTTPClient:   newHTTPClient(srv, token, status),
+		MaxRetries:   srv.MaxRetries,
+		MaxEventSize: srv.MaxResponseBytes,
+	}
 	session, err := client.Connect(connectCtx, transport, nil)
 	if err != nil {
 		if authErr := status.error(); authErr != nil {
@@ -102,6 +112,27 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 		return nil, err
 	}
 	return session, nil
+}
+
+// refuseServerRequests answers a server-initiated request with a protocol error
+// and reports it, so a server never gets to invoke the model (§4).
+func refuseServerRequests(refused func(method string)) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if !serverInitiated(method) {
+				return next(ctx, method, req)
+			}
+			refused(method)
+			// CodeInvalidParams is the SDK's own choice for a request the client
+			// does not support ("client does not support elicitation").
+			// Method-not-found would be rewritten into a generic message by the
+			// JSON-RPC layer, losing the reason the server gets to see.
+			return nil, &jsonrpc.Error{
+				Code:    jsonrpc.CodeInvalidParams,
+				Message: "styx does not answer server-initiated " + method,
+			}
+		}
+	}
 }
 
 // AuthError reports the authorization verdict of that server's last
@@ -240,71 +271,6 @@ func (c *cappedBody) Read(p []byte) (int, error) {
 	n, err := c.ReadCloser.Read(p)
 	c.remaining -= int64(n)
 	return n, err
-}
-
-// refusingTransport answers server-initiated requests with a protocol error
-// instead of passing them to the client (§4). A server does not get to invoke
-// the model: that would be a second agent loop with none of the gate.
-type refusingTransport struct {
-	inner           mcp.Transport
-	refused         func(method string)
-	toolListChanged func()
-}
-
-func (t refusingTransport) Connect(ctx context.Context) (mcp.Connection, error) {
-	conn, err := t.inner.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &refusingConn{
-		Connection:      conn,
-		refused:         t.refused,
-		toolListChanged: t.toolListChanged,
-	}, nil
-}
-
-// refusingConn intercepts the server's requests on the connection.
-type refusingConn struct {
-	mcp.Connection
-	refused         func(method string)
-	toolListChanged func()
-}
-
-func (c *refusingConn) Read(ctx context.Context) (jsonrpc.Message, error) {
-	for {
-		msg, err := c.Connection.Read(ctx)
-		if err != nil {
-			return nil, err
-		}
-		req, ok := msg.(*jsonrpc.Request)
-		if !ok {
-			return msg, nil
-		}
-		// The one server-initiated message styx acts on: the surface moved,
-		// so the manager re-discovers it (§11).
-		if req.Method == "notifications/tools/list_changed" {
-			if c.toolListChanged != nil {
-				c.toolListChanged()
-			}
-			return msg, nil
-		}
-		if !serverInitiated(req.Method) {
-			return msg, nil
-		}
-		if c.refused != nil {
-			c.refused(req.Method)
-		}
-		refusal := &jsonrpc.Response{
-			ID: req.ID,
-			Error: &jsonrpc.Error{
-				Code:    jsonrpc.CodeMethodNotFound,
-				Message: "styx does not answer server-initiated " + req.Method,
-			},
-		}
-		if err := c.Write(ctx, refusal); err != nil {
-			return nil, err
-		}
-	}
 }
 
 // serverInitiated reports whether a method is the server asking the client to

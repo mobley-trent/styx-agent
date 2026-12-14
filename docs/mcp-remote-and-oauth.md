@@ -148,7 +148,10 @@ the specification points at.
   capture can see.
 - **Server-initiated requests are refused.** The streamable transport carries server→client requests
   (`sampling/createMessage`, `roots/list`, `elicitation/create`). styx refuses all of them with a
-  protocol error and records one lifecycle note. A server does not get to invoke the model: the model
+  protocol error and records one lifecycle note. The refusal sits in a receiving middleware on the
+  SDK's client, never in a wrapper around the `Connection`: that wrapper would hide the transport's
+  own session hook, the transport would never open the stream its notifications arrive on, and
+  §11's tool-list change would then never reach styx. A server does not get to invoke the model: the model
   is the untrusted party the harness mediates, and letting a vendor endpoint ask it for a completion
   would be a second agent loop with none of the gate. Tool-list notifications (§11) are the one
   server-initiated message styx acts on.
