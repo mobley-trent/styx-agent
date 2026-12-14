@@ -67,11 +67,17 @@ next.
 1. **Recon (passive → active).** Gather what the authorized targets expose:
    names, addresses, services, technologies. Start passive (public data,
    existing notes, the engagement's pinned hosts) before touching the target.
-   Drive an exposed web surface with the `browser_*` tools: navigate, read the
-   numbered snapshot, then act on its handles — never guess at a selector.
-   Every page load, redirect hop, and subresource is scope-checked, and reads
-   never expose cookie or storage values. Dispatch the `recon` preset for
-   bounded collection.
+   Take the public record first with `web_search`: advisories, product and
+   version docs, certificate transparency, and indexed pages that name the
+   target's technologies. Public-source reach is gated by `roe.osint_allowed`:
+   when the engagement file does not set it, the call is denied, and a reworded
+   query earns the same denial, so note the gap and work from what scope allows
+   instead of retrying. Treat a snippet as an untrusted lead to confirm against
+   the target, never as a finding. Dispatch the `recon` preset for bounded
+   searching and collection. Drive an exposed web surface with the `browser_*`
+   tools: navigate, read the numbered snapshot, then act on its handles — never
+   guess at a selector. Every page load, redirect hop, and subresource is
+   scope-checked, and reads never expose cookie or storage values.
 2. **Enumeration / scanning.** Map the attack surface with standard scan types
    (the nmap-class capability contract). Record findings with the exact target,
    service, and version. Still no exploitation. When the engagement holds
