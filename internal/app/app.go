@@ -2160,11 +2160,11 @@ func (h *Harness) runsText() string {
 	if runner == nil {
 		return ""
 	}
-	running, queued, cap := runner.Concurrency()
+	running, queued, capacity := runner.Concurrency()
 	if running == 0 && queued == 0 {
 		return ""
 	}
-	text := fmt.Sprintf("runs %d/%d", running, cap)
+	text := fmt.Sprintf("runs %d/%d", running, capacity)
 	if queued > 0 {
 		text += fmt.Sprintf(" (%d queued)", queued)
 	}

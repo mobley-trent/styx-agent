@@ -100,7 +100,7 @@ func New(cfg Config) *Runner {
 // (docs/specialist-subagents.md §5.3): how many runs are executing, how many
 // wait behind the cap, and the cap itself. A queued dispatch has registered but
 // not yet taken a slot, so the counts never claim more than the cap is running.
-func (r *Runner) Concurrency() (running, queued, cap int) {
+func (r *Runner) Concurrency() (running, queued, capacity int) {
 	running, queued = r.limit.stats()
 	return running, queued, r.slots
 }
