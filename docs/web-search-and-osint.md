@@ -209,7 +209,9 @@ provider spend bounds it with `max_results` and their plan.
 ## 10. Subagents
 
 `web_search` joins **`recon`** (passive collection is its stated role) and **`webapp`** (advisory
-and CVE lookups for the stack under test). Not `exploit-dev`, whose reach is the target; not a
+and CVE lookups for the stack under test). The pack's recon phase names it (spec §8.3), with the
+gate and its cost: without `roe.osint_allowed` the call is denied, and a reworded query earns the
+same denial. Not `exploit-dev`, whose reach is the target; not a
 `NetworkNone` preset, which the registry enforces rather than trusts — `networkTools` gains
 `web_search`, so a preset declared `none` that carries it is a test failure.
 

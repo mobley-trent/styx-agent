@@ -380,7 +380,7 @@ Nothing bypasses this order — MCP tools included.
 | Preset | Tools | Network |
 |---|---|---|
 | `coder` | fs + bash/code_exec + state | none |
-| `recon` | web_fetch + browser_* + bash + fs-read + state | scope-checked |
+| `recon` | web_fetch + web_search + browser_* + bash + fs-read + state | scope-checked |
 | `exploit-dev` | exec + fs + web_fetch + browser_* + state | scope-checked, engagement-gated |
 | `log-triage` | fs-read + code_exec + state | none |
 
@@ -396,7 +396,8 @@ to read the API's own declaration.
 
 The six `browser_*` tools reach `recon` and `exploit-dev`, the two network-capable presets.
 `coder` and `log-triage` stay network-free, so a preset that declares no network carries no
-browser (docs/browser-and-proxy.md §6).
+browser (docs/browser-and-proxy.md §6). `web_search` reaches `recon` and `webapp`, and
+`roe.osint_allowed` gates it, not the preset (docs/web-search-and-osint.md §10).
 
 None receive `dispatch_subagent`. Presets are pack-agnostic (§8.5).
 
@@ -653,7 +654,9 @@ ship in v1 and are **always available**; there is no persona or mode switching.
   norms. Tools: the built-in set, no network beyond `web_fetch`. Default preset: `coder`.
 - **Red team — four-phase lifecycle:** recon (passive→active) → enumeration/scanning →
   exploitation (**hard-gated by `exploit_allowed`**) → post-exploit (privesc, persistence
-  *documentation*, reporting). Each phase's workflow prompt names its tools, which preset
+  *documentation*, reporting). Recon reaches the public record with `web_search`, which
+  `roe.osint_allowed` gates: absent the flag the call is hard-denied, and a reworded query is
+  denied too. Each phase's workflow prompt names its tools, which preset
   to dispatch (recon phase → `recon`, exploit-dev phase → `exploit-dev`), and **stop
   conditions** (ROE boundaries, time_window, scope edges).
 - **RE & malware — static default, detonation gated:** static analysis (Ghidra headless /
