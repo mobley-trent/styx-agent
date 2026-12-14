@@ -152,26 +152,32 @@ func TestEngagementFrameGolden(t *testing.T) {
 			name: "prompt autonomy, unbounded, no expiry",
 			ctx:  agent.EngagementContext{Name: "acme-q4-redteam", ExploitAllowed: true},
 			want: "## Engagement\nmode: engagement\nengagement: acme-q4-redteam\n" +
-				"exploit-class tooling: allowed (prompts in scope)\ntime window: unbounded\nexpiry: none\n",
+				"exploit-class tooling: allowed (prompts in scope)\n" +
+				"public-source reach: forbidden (roe.osint_allowed is absent or false)\n" +
+				"time window: unbounded\nexpiry: none\n",
 		},
 		{
-			name: "auto autonomy with a window and an expiry",
+			name: "auto autonomy, osint allowed, with a window and an expiry",
 			ctx: agent.EngagementContext{
 				Name:           "acme-q4-redteam",
 				ExploitAllowed: true,
 				ExploitAuto:    true,
+				OSINTAllowed:   true,
 				TimeWindow:     "08:00–18:00 America/New_York",
 				Expires:        "2026-10-15T23:59:59Z",
 			},
 			want: "## Engagement\nmode: engagement\nengagement: acme-q4-redteam\n" +
 				"exploit-class tooling: allowed (auto-approved in scope)\n" +
+				"public-source reach: allowed (roe.osint_allowed)\n" +
 				"time window: 08:00–18:00 America/New_York\nexpiry: 2026-10-15T23:59:59Z\n",
 		},
 		{
 			name: "exploitation forbidden",
 			ctx:  agent.EngagementContext{Name: "acme-readonly", ExploitAllowed: false},
 			want: "## Engagement\nmode: engagement\nengagement: acme-readonly\n" +
-				"exploit-class tooling: forbidden\ntime window: unbounded\nexpiry: none\n",
+				"exploit-class tooling: forbidden\n" +
+				"public-source reach: forbidden (roe.osint_allowed is absent or false)\n" +
+				"time window: unbounded\nexpiry: none\n",
 		},
 	}
 	for _, tc := range cases {
@@ -218,6 +224,7 @@ func TestEngagementFramePostureMatchesMainPrompt(t *testing.T) {
 		Targets:        []string{"10.0.0.0/24"},
 		ExploitAllowed: true,
 		ExploitAuto:    true,
+		OSINTAllowed:   true,
 		TimeWindow:     "08:00–18:00 America/New_York",
 		Expires:        "2026-10-15T23:59:59Z",
 	}
@@ -229,7 +236,7 @@ func TestEngagementFramePostureMatchesMainPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{ctx.Posture().Exploit, ctx.Posture().Window, ctx.Posture().Expiry} {
+	for _, line := range []string{ctx.Posture().Exploit, ctx.Posture().OSINT, ctx.Posture().Window, ctx.Posture().Expiry} {
 		if !strings.Contains(frame, line) {
 			t.Errorf("frame is missing the posture line %q:\n%s", line, frame)
 		}

@@ -173,6 +173,7 @@ run's life by construction.
 mode: engagement
 engagement: acme-q4-redteam
 exploit-class tooling: allowed (prompts in scope)      # or: (auto-approved in scope) | forbidden
+public-source reach: allowed (roe.osint_allowed)       # or: forbidden, flag absent or false
 time window: open (until 18:00 America/New_York)       # or: closed (until 08:00 …) | unbounded
 expiry: 2026-10-15T23:59:59Z                           # or: none
 ```
