@@ -48,7 +48,8 @@ func TestPlainEmitsNoStyling(t *testing.T) {
 
 // TestCancelledSubagentBlockClosesWithItsReason pins §6.3's rendering: a
 // `cancel` event retires the run's block and prints it as cancelled with the
-// reason, not as a still-live run or a completed one.
+// reason, not as a still-live run or a completed one. The header status says
+// cancelled, so the preview carries the reason alone, not a second "cancelled".
 func TestCancelledSubagentBlockClosesWithItsReason(t *testing.T) {
 	w := transcript.New(transcript.NewPlain())
 	w.Width = 80
@@ -64,7 +65,7 @@ func TestCancelledSubagentBlockClosesWithItsReason(t *testing.T) {
 		Subagent: "coder",
 		RunID:    "r1",
 		Detail:   "cancel",
-		Failure:  "cancelled: engagement deactivated",
+		Failure:  "engagement deactivated",
 	}), "\n")
 
 	for _, want := range []string{"subagent coder", "cancelled", "engagement deactivated"} {
@@ -72,8 +73,11 @@ func TestCancelledSubagentBlockClosesWithItsReason(t *testing.T) {
 			t.Errorf("committed cancel block is missing %q:\n%s", want, committed)
 		}
 	}
-	if !strings.Contains(committed, "· cancelled ·") {
-		t.Errorf("the cancelled run's header does not say cancelled:\n%s", committed)
+	if !strings.Contains(committed, "· cancelled · engagement deactivated") {
+		t.Errorf("the cancelled run's header does not say cancelled with the reason:\n%s", committed)
+	}
+	if strings.Contains(committed, "cancelled: engagement deactivated") {
+		t.Errorf("the cancelled run's header or failure repeats cancelled:\n%s", committed)
 	}
 	if strings.Contains(committed, "· done ·") {
 		t.Errorf("the cancelled run's header says done:\n%s", committed)

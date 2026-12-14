@@ -29,8 +29,10 @@ const (
 	// DetailError closes a failed run: the event's Failure is the error.
 	DetailError = "error"
 	// DetailCancel closes a run a gate transition cancelled: the event's
-	// Failure names the transition. It is a session event, never an audit
-	// record — the audit keeps the calls the run made up to that point.
+	// Failure is the reason, the transition that required it. The block's
+	// header already says cancelled, so the reason is not repeated there. It
+	// is a session event, never an audit record — the audit keeps the calls
+	// the run made up to that point.
 	DetailCancel = "cancel"
 )
 
@@ -211,7 +213,7 @@ func (r *Runner) Dispatch(ctx context.Context, req agent.DispatchRequest) (strin
 				Subagent: preset.Name,
 				RunID:    runID,
 				Detail:   DetailCancel,
-				Failure:  transition.Error(),
+				Failure:  transition.reason,
 			})
 			return "", fmt.Errorf("subagent %s: %w", preset.Name, transition)
 		}
