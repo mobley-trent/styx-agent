@@ -12,6 +12,16 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Fan-out is taught in prompt text and stays legible when several runs are live. The
+  `dispatch_subagent` description says independent tasks may be dispatched together in one turn;
+  the red team workflow names the shapes — one `recon` run per segment at enumeration, `webapp`
+  and `identity` together when both surfaces are in play, `critic` after an exploitation round —
+  and the blue team workflow names `critic` over its findings list. The status bar counts live
+  runs (`runs 3/4`, or `runs 4/4 (1 queued)` while a dispatch waits on the cap). The live region
+  clamps to the terminal's height: blocks render in start order until the height is spent, then
+  one `… N more runs (identity, critic)` line names the rest, and a finished run's block frees
+  its rows when it prints to scrollback. A cancelled run prints as cancelled with its reason.
+  (#168)
 - Subagent runs are bounded at four concurrent runs (`subagent.DefaultMaxConcurrentRuns`),
   overridable through the `Runner` config with no new YAML key. A dispatch past the cap waits,
   first in first out, so a wider fan-out completes in waves; a queued dispatch honours its turn's

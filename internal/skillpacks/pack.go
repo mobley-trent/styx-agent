@@ -220,7 +220,7 @@ var packs = []Pack{
 		Name:    "Red team",
 		Always:  redTeamCompact,
 		Full:    redTeamFull,
-		Presets: []string{"recon", "exploit-dev"},
+		Presets: []string{"recon", "webapp", "identity", "exploit-dev", "post-exploit", "critic"},
 		MCP: []MCPRecommendation{
 			{
 				Capability:  "port scanning / service enumeration (standard scan types, structured output)",
@@ -276,7 +276,7 @@ var packs = []Pack{
 		Name:    "Blue team",
 		Always:  blueTeamCompact,
 		Full:    blueTeamFull,
-		Presets: []string{"log-triage"},
+		Presets: []string{"log-triage", "critic"},
 		MCP: []MCPRecommendation{
 			{
 				Capability:  "memory / forensic artifact analysis (Volatility 3 plugin coverage)",

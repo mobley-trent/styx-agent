@@ -99,6 +99,10 @@ type Status struct {
 	// Cost is the session's accumulated model spend ("cost $0.0012"), empty
 	// until a turn reports usage (§3.1, §9.1).
 	Cost string
+	// Runs is the live subagent run counter ("runs 3/4", or
+	// "runs 4/4 (1 queued)" while a dispatch waits on the cap), empty when no
+	// run is live (docs/specialist-subagents.md §5.3).
+	Runs string
 	// Busy is true while the loop is working a turn.
 	Busy bool
 }
@@ -731,32 +735,40 @@ func (m *Model) View() tea.View {
 		return tea.NewView(b.String())
 	}
 
+	// The live region's other content is laid out first, so the subagent
+	// blocks can spend only the height that is left.
+	reasoning := m.reasoningBlock()
+	partial := ""
+	if m.stream.Partial() != "" {
+		partial = strings.TrimRight(m.stream.Partial(), "\n")
+	}
+	promptBlock := m.promptBlock()
+	menuBlock := m.menuBlock()
+	fixed := len(reasoning) + len(promptBlock) + len(menuBlock) + 2
+	if partial != "" {
+		fixed += strings.Count(partial, "\n") + 1
+	}
+
 	// Still-running subagent blocks are the only transcript content that is
 	// still mutable (their spinner animates and Tab can expand them), so they
 	// live in the live region until their run finishes and prints.
-	for _, blk := range m.stream.Blocks() {
-		status := "done"
-		if blk.Running {
-			status = spinnerFrames[blk.Frame%len(spinnerFrames)] + " running"
-		}
-		for _, line := range blk.Live(m.stream.Style, status) {
-			b.WriteString(line)
-			b.WriteByte('\n')
-		}
-	}
-	for _, line := range m.reasoningBlock() {
+	for _, line := range m.liveSubagentRows(m.height - fixed) {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	if m.stream.Partial() != "" {
-		b.WriteString(strings.TrimRight(m.stream.Partial(), "\n"))
-		b.WriteByte('\n')
-	}
-	for _, line := range m.promptBlock() {
+	for _, line := range reasoning {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	for _, line := range m.menuBlock() {
+	if partial != "" {
+		b.WriteString(partial)
+		b.WriteByte('\n')
+	}
+	for _, line := range promptBlock {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	for _, line := range menuBlock {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
@@ -765,6 +777,67 @@ func (m *Model) View() tea.View {
 	b.WriteString(m.statusLine())
 
 	return tea.NewView(b.String())
+}
+
+// liveSubagentRows renders the still-live subagent blocks in start order,
+// clamped to the rows the live region has left (docs/specialist-subagents.md
+// §5.3). Blocks fill the budget in start order; past it one line names how many
+// runs did not fit and their roles. A finished run prints to scrollback and
+// frees its block's rows for the next run in start order.
+func (m *Model) liveSubagentRows(budget int) []string {
+	blocks := m.stream.Blocks()
+	if len(blocks) == 0 {
+		return nil
+	}
+	rows := make([][]string, 0, len(blocks))
+	total := 0
+	for _, blk := range blocks {
+		status := "done"
+		if blk.Running {
+			status = spinnerFrames[blk.Frame%len(spinnerFrames)] + " running"
+		}
+		blockRows := blk.Live(m.stream.Style, status)
+		rows = append(rows, blockRows)
+		total += len(blockRows)
+	}
+	if total <= budget {
+		var out []string
+		for _, blockRows := range rows {
+			out = append(out, blockRows...)
+		}
+		return out
+	}
+
+	// The clamp line needs a row of its own, so the blocks may spend one less.
+	// A region too short for even one line still names what did not fit.
+	limit := budget - 1
+	if limit < 0 {
+		limit = 0
+	}
+	var out []string
+	shown, used := 0, 0
+	for ; shown < len(rows); shown++ {
+		if used+len(rows[shown]) > limit {
+			break
+		}
+		out = append(out, rows[shown]...)
+		used += len(rows[shown])
+	}
+	roles := make([]string, 0, len(blocks)-shown)
+	for _, blk := range blocks[shown:] {
+		roles = append(roles, blk.Role)
+	}
+	return append(out, m.styles.card.Render(moreRunsLine(len(roles), roles)))
+}
+
+// moreRunsLine is the live region's clamp line: how many runs did not fit, and
+// their roles in start order.
+func moreRunsLine(n int, roles []string) string {
+	word := "runs"
+	if n == 1 {
+		word = "run"
+	}
+	return fmt.Sprintf("… %d more %s (%s)", n, word, strings.Join(roles, ", "))
 }
 
 // reasoningBlock renders the streaming reasoning in the live region: dimmed,
@@ -866,6 +939,9 @@ func (m *Model) statusLine() string {
 	}
 	if status.Cost != "" {
 		parts = append(parts, status.Cost)
+	}
+	if status.Runs != "" {
+		parts = append(parts, status.Runs)
 	}
 	if status.Session != "" {
 		parts = append(parts, status.Session)

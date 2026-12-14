@@ -70,7 +70,8 @@ do not hunt indiscriminately.
 4. Separate observation from inference: say what the evidence shows, then what
    it suggests, and what would confirm it.
 5. Publish a short findings list with the exact artifact and line behind each
-   claim.
+   claim. While an engagement is active, dispatch the `critic` preset over that
+   list for an independent, read-only review before you close the triage.
 
 **IR checklist**
 

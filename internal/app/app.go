@@ -2144,8 +2144,31 @@ func (h *Harness) Status(busy bool) tui.Status {
 		MCP:        mcpStatusText(h.MCPServers()),
 		Compaction: h.compactionText(),
 		Cost:       h.costText(),
+		Runs:       h.runsText(),
 		Busy:       busy,
 	}
+}
+
+// runsText is the status bar's live run counter (docs/specialist-subagents.md
+// §5.3): how many subagent runs are executing against the concurrency cap, and
+// how many wait behind it. It is empty when no run is live, so an idle bar says
+// nothing about delegation.
+func (h *Harness) runsText() string {
+	h.mu.Lock()
+	runner := h.subagents
+	h.mu.Unlock()
+	if runner == nil {
+		return ""
+	}
+	running, queued, capacity := runner.Concurrency()
+	if running == 0 && queued == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("runs %d/%d", running, capacity)
+	if queued > 0 {
+		text += fmt.Sprintf(" (%d queued)", queued)
+	}
+	return text
 }
 
 // pendingParseText is the status bar's pending-parse readout

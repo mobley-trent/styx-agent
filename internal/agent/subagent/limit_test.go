@@ -22,6 +22,46 @@ func waitQueued(t *testing.T, l *runLimiter, n int) {
 	t.Fatalf("limiter never reached %d queued runs", n)
 }
 
+// TestLimiterStatsCountsRunningAndQueued pins the status bar's run counter
+// source (§5.3): the slots held, and the dispatches waiting behind the cap.
+func TestLimiterStatsCountsRunningAndQueued(t *testing.T) {
+	l := newRunLimiter(2)
+	if running, queued := l.stats(); running != 0 || queued != 0 {
+		t.Fatalf("stats() = %d running, %d queued; want 0, 0", running, queued)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := l.acquire(context.Background()); err != nil {
+			t.Fatalf("acquire() = %v", err)
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		if err := l.acquire(context.Background()); err != nil {
+			t.Errorf("queued acquire() = %v", err)
+		}
+		close(done)
+	}()
+	waitQueued(t, l, 1)
+	if running, queued := l.stats(); running != 2 || queued != 1 {
+		t.Errorf("stats() = %d running, %d queued; want 2, 1", running, queued)
+	}
+
+	// A release hands the slot to the waiter: still two running, none queued.
+	l.release()
+	<-done
+	if running, queued := l.stats(); running != 2 || queued != 0 {
+		t.Errorf("after hand-off stats() = %d running, %d queued; want 2, 0", running, queued)
+	}
+
+	l.release()
+	l.release()
+	if running, queued := l.stats(); running != 0 || queued != 0 {
+		t.Errorf("after release stats() = %d running, %d queued; want 0, 0", running, queued)
+	}
+}
+
 // TestRunLimiterServesWaitersInOrder pins §5.1's first-in first-out queue: a
 // fan-out wider than the cap drains in the order it queued.
 func TestRunLimiterServesWaitersInOrder(t *testing.T) {
