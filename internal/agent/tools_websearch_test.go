@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mobley-trent/styx-agent/internal/search"
@@ -248,5 +249,95 @@ func TestWebSearchToolPropagatesProviderError(t *testing.T) {
 func TestWebSearchToolWithoutProviderRefuses(t *testing.T) {
 	if _, err := WebSearchTool(nil).Handler(context.Background(), map[string]any{"query": "q", "max_results": 1}); err == nil {
 		t.Error("web_search without a provider = nil error, want a refusal")
+	}
+}
+
+// fanOutSearch is a hermetic provider for the fan-out test: the first request
+// stays inside Search until the test opens the gate, so a second identical call
+// arrives while that request is still in flight.
+type fanOutSearch struct {
+	mu    sync.Mutex
+	calls int
+	start chan struct{} // closed once the first request is inside Search
+	gate  chan struct{} // closed by the test to let the first request finish
+}
+
+func (f *fanOutSearch) Search(_ context.Context, _ string, _ int) ([]search.Result, error) {
+	f.mu.Lock()
+	f.calls++
+	first := f.calls == 1
+	f.mu.Unlock()
+
+	if first {
+		close(f.start)
+		<-f.gate
+	}
+	return []search.Result{{
+		Title:   "Acme advisory",
+		URL:     "https://vendor.example/a",
+		Snippet: "Affected builds before 8.2.1",
+	}}, nil
+}
+
+func (f *fanOutSearch) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// TestWebSearchFanOutSharesOneRequest pins the concurrency half of §9: two
+// identical calls running at the same time — the fan-out case — make one
+// provider request, exactly one envelope says it sent nothing, and the other
+// envelope carries no such line. The audit record is not asserted here: its
+// note is taken at admission, before either call runs, so both lines can miss —
+// the limit §9 states.
+func TestWebSearchFanOutSharesOneRequest(t *testing.T) {
+	inner := &fanOutSearch{start: make(chan struct{}), gate: make(chan struct{})}
+	tool := WebSearchTool(search.Cached(inner))
+	newArgs := func() map[string]any {
+		return map[string]any{"query": "acme vpn cve", "max_results": 8}
+	}
+
+	type answer struct {
+		envelope string
+		err      error
+	}
+	answers := make(chan answer, 2)
+	arrived := make(chan struct{}, 1)
+
+	go func() {
+		envelope, err := tool.Handler(context.Background(), newArgs())
+		answers <- answer{envelope, err}
+	}()
+	<-inner.start // the first request is inside the provider
+
+	go func() {
+		arrived <- struct{}{}
+		envelope, err := tool.Handler(context.Background(), newArgs())
+		answers <- answer{envelope, err}
+	}()
+	<-arrived         // the second call has started
+	close(inner.gate) // let the shared request come back
+
+	noted, plain := 0, 0
+	for i := 0; i < 2; i++ {
+		a := <-answers
+		if a.err != nil {
+			t.Fatalf("Handler() = %v", a.err)
+		}
+		if strings.Contains(a.envelope, "[cache hit: this exact query already ran in this session, so nothing was sent to exa]") {
+			noted++
+		} else {
+			plain++
+		}
+		if !strings.Contains(a.envelope, "1. Acme advisory") {
+			t.Errorf("an envelope lost the shared results:\n%s", a.envelope)
+		}
+	}
+	if got := inner.callCount(); got != 1 {
+		t.Errorf("the provider was asked %d times, want 1 for a fan-out of two", got)
+	}
+	if noted != 1 || plain != 1 {
+		t.Errorf("%d envelopes state the cache hit, %d do not; want exactly one of each", noted, plain)
 	}
 }
