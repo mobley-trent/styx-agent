@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -430,5 +432,243 @@ func TestMCPDisabledServerIsNotLaunched(t *testing.T) {
 
 	if len(h.MCPServers()) != 0 {
 		t.Errorf("MCPServers() = %+v, want none for a disabled server", h.MCPServers())
+	}
+}
+
+// TestMCPRemoteAuthRequiredIsVisibleAndNonFatal covers
+// docs/mcp-remote-and-oauth.md §5: a remote server that answers 401 comes up
+// auth_required, the session proceeds, and nothing opens a browser on the
+// operator's behalf.
+func TestMCPRemoteAuthRequiredIsVisibleAndNonFatal(t *testing.T) {
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer authServer.Close()
+
+	dir := t.TempDir()
+	// Plain http is accepted on a loopback host (§2), which is what httptest
+	// listens on.
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: vendor\n      url: "+authServer.URL+"\n")
+
+	fake := fakemodel.New(fakemodel.WithTurns(fakemodel.Text("no tools needed")))
+
+	opts := buildOptions(t, dir, fake)
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v, want the session to start without authorization", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	var status, detail string
+	for _, s := range h.MCPServers() {
+		if s.Name == "vendor" {
+			status, detail = string(s.Status), s.Detail
+		}
+	}
+	if status != string(mcpclient.StatusAuthRequired) {
+		t.Fatalf("vendor status = %q, want auth_required", status)
+	}
+	if !strings.Contains(detail, "needs authorization") || !strings.Contains(detail, "cannot authorize it yet") {
+		t.Errorf("detail = %q, want it to say the server needs authorization styx cannot obtain", detail)
+	}
+
+	// The lifecycle event is persisted for the stream and the session record.
+	events, err := h.sessions.Replay(dir, h.SessionID())
+	if err != nil {
+		t.Fatalf("Replay() = %v", err)
+	}
+	var reported bool
+	for _, ev := range events {
+		if ev.Kind == sessions.KindMCP && ev.Server == "vendor" && ev.Status == string(mcpclient.StatusAuthRequired) {
+			reported = true
+		}
+	}
+	if !reported {
+		t.Error("no auth_required MCP lifecycle event was persisted")
+	}
+
+	// The session still works.
+	if err := h.Submit(context.Background(), "hello"); err != nil {
+		t.Fatalf("Submit() = %v, want the turn to complete", err)
+	}
+}
+
+// TestMCPHeadlessReportsAuthRequiredWithoutAuthorizing covers §8: no flow runs
+// under -n, the server reports auth_required, and the run proceeds with no new
+// exit code.
+func TestMCPHeadlessReportsAuthRequiredWithoutAuthorizing(t *testing.T) {
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer authServer.Close()
+
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: vendor\n      url: "+authServer.URL+"\n")
+
+	fake := fakemodel.New(fakemodel.WithTurns(fakemodel.Text("done")))
+	var out, errOut strings.Builder
+	opts := headlessOptions(t, dir, fake, "scan nothing", &out, &errOut)
+
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v, want a non-interactive run to start", err)
+	}
+	var status string
+	for _, s := range h.MCPServers() {
+		if s.Name == "vendor" {
+			status = string(s.Status)
+		}
+	}
+	_ = h.Close()
+	if status != string(mcpclient.StatusAuthRequired) {
+		t.Fatalf("vendor status = %q, want auth_required under -n", status)
+	}
+
+	// The run proceeds: an un-authorized server is an unavailable tool, not a
+	// refused session.
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() = %v, want the run to proceed", err)
+	}
+	if strings.Contains(errOut.String(), "authorize") {
+		t.Errorf("stderr = %q, want no authorization prompt under -n", errOut.String())
+	}
+}
+
+// TestStartupMCPTransitionsReachALateFrontEnd pins the live stream's opening:
+// the TUI and the headless printer attach after Build, and Build is what
+// connects the MCP servers. The connect transitions must reach that front end
+// in order, not only the session log (§5.5). A transition that lands while the
+// earlier ones are still replaying must not overtake them.
+func TestStartupMCPTransitionsReachALateFrontEnd(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: nmap\n      command: nmap-mcp\n")
+
+	server := fakeserver.New("nmap")
+	server.AddTool("scan", "Run an nmap scan against a target.", nmapSchema)
+
+	opts := buildOptions(t, dir, fakemodel.New(fakemodel.WithTurns(fakemodel.Text("idle"))))
+	opts.MCPConnector = server.Connector()
+
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	// No UI is attached yet, as in a real start: Build ran the connections.
+	var got []sessions.Event
+	h.setUI(func(ev sessions.Event) {
+		if ev.Kind != sessions.KindMCP {
+			return
+		}
+		got = append(got, ev)
+		if len(got) == 1 {
+			// The server drops while the held connect line is still being
+			// delivered: the live event must land after the held ones, not
+			// inside them.
+			h.emit(sessions.Event{Kind: sessions.KindMCP, Server: "nmap", Status: string(mcpclient.StatusClosed)})
+		}
+	})
+
+	want := []string{
+		string(mcpclient.StatusConnecting),
+		string(mcpclient.StatusReady),
+		string(mcpclient.StatusClosed),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("startup events = %v, want the %d transitions %v", got, len(want), want)
+	}
+	for i, ev := range got {
+		if ev.Server != "nmap" || ev.Status != want[i] {
+			t.Errorf("event %d = %+v, want nmap %q", i, ev, want[i])
+		}
+	}
+	if got[1].Detail != "1 tool(s)" {
+		t.Errorf("ready detail = %q, want the tool count", got[1].Detail)
+	}
+
+	// Delivery is live after the hold drains, once per event.
+	h.emit(sessions.Event{Kind: sessions.KindMCP, Server: "nmap", Status: string(mcpclient.StatusFailed)})
+	if len(got) != 4 || got[3].Status != string(mcpclient.StatusFailed) {
+		t.Errorf("after attach = %v, want one live failed event", got)
+	}
+}
+
+// TestStartupMCPLaunchFailureReachesALateFrontEnd pins the failing half of the
+// startup replay: a server that never launches is a `failed` line for the first
+// front end, with the reason, and not only a line in the session log (§5.5,
+// §9). The real stdio connector runs, so the launch itself fails.
+func TestStartupMCPLaunchFailureReachesALateFrontEnd(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: vendor\n      command: /nonexistent-mcp-server-xyz\n")
+
+	opts := buildOptions(t, dir, fakemodel.New(fakemodel.WithTurns(fakemodel.Text("idle"))))
+
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v, want a failed launch to start the session", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	// No UI is attached yet, as in a real start: the launch already failed.
+	var got []sessions.Event
+	h.setUI(func(ev sessions.Event) {
+		if ev.Kind == sessions.KindMCP {
+			got = append(got, ev)
+		}
+	})
+
+	if len(got) != 2 {
+		t.Fatalf("startup events = %v, want connecting then failed", got)
+	}
+	if got[0].Server != "vendor" || got[0].Status != string(mcpclient.StatusConnecting) {
+		t.Errorf("event 0 = %+v, want vendor connecting", got[0])
+	}
+	if got[1].Server != "vendor" || got[1].Status != string(mcpclient.StatusFailed) {
+		t.Fatalf("event 1 = %+v, want vendor failed", got[1])
+	}
+	if !strings.Contains(got[1].Detail, "launch failed") || !strings.Contains(got[1].Detail, "no such file") {
+		t.Errorf("failed detail = %q, want the launch failure reason", got[1].Detail)
+	}
+}
+
+// TestMCPHeadlessDeniesTheDefaultVerdict pins the unchanged gate: with no
+// overlay rule, an mcp__* call is denied in a headless run and never reaches
+// the server (§10, ADR-0019).
+func TestMCPHeadlessDeniesTheDefaultVerdict(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: nmap\n      command: nmap-mcp\n")
+
+	server := fakeserver.New("nmap")
+	server.AddTool("scan", "Run an nmap scan against a target.", nmapSchema)
+	var sawCall bool
+	server.SetHandler(func(_ context.Context, _ string, _ map[string]any) (string, error) {
+		sawCall = true
+		return "should not run", nil
+	})
+
+	fake := fakemodel.New(fakemodel.WithTurns(
+		fakemodel.ToolCalls(fakemodel.Call("m1", "mcp__nmap__scan", `{"target":"10.0.0.5"}`)),
+		fakemodel.Text("the call was denied"),
+	))
+	var out, errOut strings.Builder
+	opts := headlessOptions(t, dir, fake, "scan 10.0.0.5", &out, &errOut)
+	opts.MCPConnector = server.Connector()
+
+	err := Run(context.Background(), opts)
+	var notClean *NotClean
+	if !errors.As(err, &notClean) {
+		t.Fatalf("Run() = %v, want the denied prompt reported", err)
+	}
+	if notClean.Denied != 1 {
+		t.Errorf("denied = %d, want 1", notClean.Denied)
+	}
+	if sawCall {
+		t.Error("an mcp__* call reached the server without an allow rule")
 	}
 }

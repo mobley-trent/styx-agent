@@ -32,8 +32,8 @@ agent skills, engagement state (`state_query`, `state_update` over a
 schema-versioned store that lives outside the repo), six scanner parsers that
 write what they read through one audited pipeline, and the advisory
 `attack_path_suggest` / `exploit_plan_suggest`; external capabilities arrive
-through the same gate as per-project MCP servers over stdio, becoming ordinary
-audited descriptors regardless of server-side strictness. Dual-mode safety is
+through the same gate as per-project MCP servers, local or remote, becoming
+ordinary audited descriptors regardless of server-side strictness. Dual-mode safety is
 enforced by the harness: safe mode by default, engagement mode unlocked through
 the strict engagement gate (scope pins and rules of engagement, including the
 optional `roe.exploitation_autonomy: auto` dial that approves an in-scope
@@ -80,6 +80,75 @@ workflow identity compiled into the binary before it is pulled. `styx --version`
 prints the pinned digest; `container.image` may pin another digest, which runs
 only under `--allow-unverified-image` (one prompt, one audit entry).
 
+## MCP servers
+
+MCP servers are configured per project in `.styx/config.yaml`. Their tools
+register as `mcp__<server>__<tool>` and pass the same policy gate as built-in
+tools. One list carries both kinds of server, and the transport follows from the
+keys an entry declares: `command` means a local server over stdio, `url` means a
+remote server over streamable HTTP.
+
+```yaml
+mcp:
+  servers:
+    # Local: launched as a subprocess over stdio.
+    - name: ghidra
+      command: ghidra-mcp
+      args: ["--headless"]
+
+    # Remote. The auth mode defaults to oauth.
+    - name: vendor
+      url: https://mcp.vendor.example/mcp
+
+    # Remote with a static token: config names the variable, never the token.
+    - name: fleet
+      url: https://mcp.fleet.example/mcp
+      auth: bearer
+      token_env: FLEET_MCP_TOKEN
+
+    # Remote, no credential.
+    - name: internal
+      url: https://mcp.internal.example/mcp
+      auth: none
+```
+
+Remote keys and their defaults:
+
+| Key | Default | Notes |
+|---|---|---|
+| `url` | — | `https://`, or `http://` for a loopback host only. |
+| `auth` | `oauth` | `oauth`, `bearer`, or `none`. |
+| `token_env` | — | Name of the environment variable that holds the token. Required with `auth: bearer`. |
+| `client_id` | — | Preregistered OAuth client id, for a server that refuses dynamic registration. |
+| `timeout` | `30s` | One request, discovery included. |
+| `connect_timeout` | `10s` | Dial, TLS, and initialize. |
+| `max_response_bytes` | `1 MiB` | Caps one response body and one SSE event. |
+| `max_retries` | `3` | Retry count for a failed request. |
+
+Validation refuses a key that would otherwise be silently ignored: `command`
+together with `url`, `args` or `env` on a remote entry, `token_env` without
+`auth: bearer`, `client_id` without `auth: oauth`, `sse`, a non-loopback
+`http://` URL, and a limit that is not a positive number.
+
+Each server reports a state in the stream and the status line: `connecting`,
+`ready`, `auth_required`, `auth_failed`, `failed`, `closed`. The servers connect
+before the TUI attaches, and those first transitions are replayed into the
+stream, so the start of the session shows them too. `auth_required`
+means the server answered HTTP 401 or 403. styx does not start an authorization
+flow by itself: the state stays until a grant exists, and a call to that server
+returns a tool error with the same reason. `auth_failed` means styx could not
+assemble the credential, usually a `token_env` that names an unset variable.
+Neither state stops the session. styx cannot authorize a server today: the
+authorization command and the `/mcp` view land with the OAuth work, and until
+then a remote server that needs a grant stays `auth_required`.
+
+A response larger than `max_response_bytes` cannot be read, so the tool result
+names the server, the key, the limit it hit, and the fix, instead of failing with
+a decode error. The notification stream that carries tool-list changes is not
+cut, because it lasts as long as the session, but one event on it is bounded by
+the same limit. The design and the security rules behind all of this are in
+[docs/mcp-remote-and-oauth.md](docs/mcp-remote-and-oauth.md).
+
 ## Layout
 
 The package layout and per-package boundary rules are specified in
@@ -99,7 +168,7 @@ comment. Headlines:
 - `internal/findingsexport` — the deterministic findings export (JSON/CSV/SARIF)
 - `internal/sandbox` — the pinned, signature-verified sandbox image and its trust cache
 - `internal/containerlayer` — the only package touching the host network stack
-- `internal/mcpclient` — MCP servers over stdio: discovery, calls, lifecycle
+- `internal/mcpclient` — MCP servers over stdio and streamable HTTP: discovery, calls, lifecycle
 - `internal/tui` — the Bubble Tea program: stream, status bar, prompt cards, blocks
 - `internal/sessions` — append-only session JSONL store and resume
 - `internal/memory` — `STYX.md` project memory

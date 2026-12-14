@@ -279,6 +279,13 @@ type Harness struct {
 	// never swapped mid-session (§8.2), and the status bar reads it every frame.
 	packs skillpacks.Selection
 	ui    func(sessions.Event)
+	// backlog holds the MCP lifecycle events emitted before a front end
+	// attached, so session start is not silent: those transitions (§5.5) are
+	// emitted during Build, before the TUI or the headless printer exists. A
+	// UI installed by setUI receives them first, in order. It is bounded, and
+	// dropped once a UI has attached.
+	backlog    []sessions.Event
+	uiAttached bool
 	// ask is the live operator-interaction sink (the TUI's inline cards). Nil
 	// means no interactive operator is attached, and guarded actions take
 	// their safe default: deny, reject, or no plan.
@@ -1008,12 +1015,22 @@ func (h *Harness) ensureMCP() *mcpclient.Manager {
 	configured := make([]mcpclient.Server, 0, len(servers))
 	for _, s := range servers {
 		configured = append(configured, mcpclient.Server{
-			Name:    s.Name,
-			Command: s.Command,
-			Args:    s.Args,
-			Env:     s.Env,
+			Name:             s.Name,
+			Command:          s.Command,
+			Args:             s.Args,
+			Env:              s.Env,
+			URL:              s.URL,
+			TokenEnv:         s.TokenEnv,
+			Timeout:          s.Timeout,
+			ConnectTimeout:   s.ConnectTimeout,
+			MaxResponseBytes: s.MaxResponseBytes,
+			MaxRetries:       s.MaxRetries,
 		})
 	}
+	// A remote server that answers 401 is `auth_required` and the session
+	// proceeds (docs/mcp-remote-and-oauth.md §5). Nothing here starts an
+	// authorization flow, so `-n` needs no branch: a headless run reports the
+	// state through the same lifecycle events and tool errors (§8, ADR-0020).
 	// The servers are launched against a process-lifetime context, not the
 	// build call's: a server session outlives any single request, and its
 	// lifetime is bounded by Manager.Close at session end.
@@ -1787,11 +1804,34 @@ func (h *Harness) errWriter() io.Writer {
 }
 
 // setUI installs the live event sink (the TUI). Events are still persisted
-// whether or not a UI is attached.
+// whether or not a UI is attached. MCP lifecycle events held before a sink
+// existed (see backlog) are delivered to it first, so the start of the session
+// is visible in the stream and not only in the session log.
 func (h *Harness) setUI(ui func(sessions.Event)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.ui = ui
+	if ui == nil {
+		h.mu.Lock()
+		h.ui, h.backlog = nil, nil
+		h.mu.Unlock()
+		return
+	}
+	// h.ui stays nil until the hold is empty, so the sink goes live only after
+	// every held event has reached it. A server that becomes ready while the
+	// earlier lines are still being delivered therefore joins the hold and keeps
+	// its place after them, instead of overtaking them or arriving twice.
+	for {
+		h.mu.Lock()
+		batch := h.backlog
+		h.backlog = nil
+		if len(batch) == 0 {
+			h.ui, h.uiAttached = ui, true
+			h.mu.Unlock()
+			return
+		}
+		h.mu.Unlock()
+		for _, ev := range batch {
+			ui(ev)
+		}
+	}
 }
 
 // setPromptUI installs the live operator-interaction sink (the TUI's inline
@@ -1925,6 +1965,11 @@ func riskClass(tool string) string {
 	}
 }
 
+// preUIAttachDepth bounds the MCP events held for a front end that attaches
+// after Build. Session start connects a handful of servers; the room only stops
+// an unbounded hold if a front end never attaches.
+const preUIAttachDepth = 64
+
 // emit is the loop's session event bus: persist, then render (§4.3).
 func (h *Harness) emit(ev sessions.Event) {
 	if ev.Kind == sessions.KindUsage {
@@ -1933,6 +1978,9 @@ func (h *Harness) emit(ev sessions.Event) {
 
 	h.mu.Lock()
 	session, ui := h.session, h.ui
+	if ui == nil && !h.uiAttached && ev.Kind == sessions.KindMCP && len(h.backlog) < preUIAttachDepth {
+		h.backlog = append(h.backlog, ev)
+	}
 	h.mu.Unlock()
 
 	if session != nil {

@@ -119,9 +119,26 @@ None of these are optional, which is why they have defaults rather than being un
 - **A hung server must not hang the harness.** `timeout` bounds one request; a discovery call, a
   tool call, and a token refresh each get their own budget. Expiry is a tool-level error naming the
   server and the elapsed budget, never a blocked loop.
-- **A chatty server must not eat the context window.** `max_response_bytes` caps one response body
-  and one SSE event, and truncation is stated in the result the model receives — the same contract
-  tool-output truncation already has at capture (spec §4.5).
+- **A chatty server must not eat the context window.** `max_response_bytes` is one number with two
+  bounds: it caps one response body, and it caps one SSE event on any stream. Which bound does the
+  work depends on the request. A response to a call ends, so its body is capped: a cut body cannot be
+  decoded, and the tool result says so. The standalone notification stream does not end until the
+  session does, so its body is not capped — cutting it would end the tool-list watch rather than a
+  task — and its per-event bound is what keeps a broken or hostile server from making the client
+  buffer one event without limit. Memory held per in-flight response is therefore bounded by the cap,
+  and the notification stream's total is bounded by its event cap rather than by its lifetime.
+  **A cut body says so.** The body cannot be decoded past the cap, so there is no partial result to
+  annotate: the tool error the model receives names the server, `max_response_bytes`, the limit it
+  hit, and the fix (ask the server for a smaller result) — the same "nothing dropped without saying
+  so" contract tool-output truncation has at capture (spec §4.5). A result that survives the cap
+  carries no truncation line.
+  **A cut costs the connection, not just the call.** When the stream ends mid-message the SDK's
+  streamable transport fails the whole connection, and styx reports it as §9 describes, so the
+  server's other tools are unavailable until the next call reconnects them. That is the honest
+  cost, not an oversight: a half-read stream cannot be resumed, and the only way to keep the
+  connection would be to answer the request with an error styx invented, which would misreport what
+  the server sent. The loss is bounded — one call, then one foreground reconnect, and every tool is
+  back — and `TestHTTPConnectorCutCostsOneCallNotTheServer` holds it.
 - **Retries are bounded and visible.** `max_retries` covers a failed request, and exhausting it is a
   tool error. There is no background reconnect loop (§9).
 
@@ -148,7 +165,10 @@ the specification points at.
   capture can see.
 - **Server-initiated requests are refused.** The streamable transport carries server→client requests
   (`sampling/createMessage`, `roots/list`, `elicitation/create`). styx refuses all of them with a
-  protocol error and records one lifecycle note. A server does not get to invoke the model: the model
+  protocol error and records one lifecycle note. The refusal sits in a receiving middleware on the
+  SDK's client, never in a wrapper around the `Connection`: that wrapper would hide the transport's
+  own session hook, the transport would never open the stream its notifications arrive on, and
+  §11's tool-list change would then never reach styx. A server does not get to invoke the model: the model
   is the untrusted party the harness mediates, and letting a vendor endpoint ask it for a completion
   would be a second agent loop with none of the gate. Tool-list notifications (§11) are the one
   server-initiated message styx acts on.
@@ -165,6 +185,9 @@ The flow starts only from an explicit operator action:
 
 - `/mcp` → select a server → *authorize*, or
 - `styx mcp auth <server>` before the session (the only route in `-n`, §8).
+
+Neither exists yet: they are the OAuth step (§6–§7). Until they do, a 401 leaves the server
+`auth_required` for the life of the process, and §9 says what that reads like.
 
 Two consequences, both intended:
 
@@ -267,9 +290,10 @@ authorization URL is shown on an **authorization card** in the live region:
 `-n` never starts a flow. There is no browser, no card, and no prompt to convert into a permission —
 the operator is not there (ADR-0007). Concretely:
 
-- No usable stored token → the server comes up `failed` with the reason `auth_required`, a lifecycle
-  event, and tool calls that return an error naming `styx mcp auth <server>`. **The run proceeds**;
-  it is not refused, and it is not made unusable by one un-authorized server.
+- No usable stored token → the server comes up `auth_required`, with a lifecycle event, and tool
+  calls return an error saying the server needs authorization and that styx cannot authorize it yet
+  (`styx mcp auth` arrives with the OAuth step). **The run proceeds**; it is not refused, and it is
+  not made unusable by one un-authorized server.
 - A refresh token is still used, because that grant was authorized when a human completed the flow;
   spending a refresh token is not a new authorization. A failed refresh is a tool-level error.
 - `auth: bearer` works headless with the environment variable set, which is the intended way to run a
@@ -282,28 +306,39 @@ the operator is not there (ADR-0007). Concretely:
 ## 9. Failure, refusal, and revocation
 
 Remote failures join the taxonomy stdio already has, with two states added because auth is an
-actionable fact rather than a failure:
+actionable fact rather than a failure.
+
+**What the transport branch ships, and what waits.** The two states exist and the messages that
+report them are final; the actions behind them do not exist yet. The `/mcp` view, `styx mcp auth
+<server>`, the token store, and the OAuth flow itself (§5–§7) are the next step of this work. On
+this branch an `auth_required` server stays that way, and both the lifecycle event and the tool
+error say so: the server needs authorization and styx cannot authorize it yet. A server that takes a
+static token (`auth: bearer`) is authorized today, through the variable `token_env` names.
 
 | State | Means | Operator sees | Model sees |
 |---|---|---|---|
 | `connecting` | dialing, TLS, initialize | status line | nothing yet |
 | `ready` | connected, tools registered | tool count | the tools |
-| `auth_required` | reachable, request rejected with 401/403, no usable token | lifecycle event + `/mcp` row naming the fix | tool error: not authorized; the operator must authorize this server |
-| `auth_failed` | the flow was cancelled, timed out, refused, or is impossible under `-n` | the reason | tool error naming the state |
-| `failed` | could not connect, TLS refused, DNS failed, `token_env` unset, refresh failed | lifecycle event with the reason | tool error naming the server and the reason |
-| `closed` | the connection dropped mid-session | lifecycle event | tool error; the next call attempts one foreground reconnect |
+| `auth_required` | reachable, request rejected with 401/403, no usable token | lifecycle event naming the server | tool error: the server needs authorization and styx cannot authorize it yet |
+| `auth_failed` | styx could not assemble the credential, or the flow was cancelled, timed out, or refused | the reason | tool error naming the state |
+| `failed` | could not connect, TLS refused, DNS failed, a refresh failed, or the connection dropped mid-session | lifecycle event with the reason | tool error naming the server and the reason; the next call attempts one foreground reconnect |
+| `closed` | the harness shut the server down cleanly | lifecycle event | the tools are gone with the session |
 
 Rules that hold across the table:
 
+- **Session start is visible.** The servers connect while the session is built, before the TUI
+  attaches. Those first transitions are held and replayed to the live stream when a front end
+  attaches, so `connecting` and `ready` (or a startup `failed`) appear there as well as in the
+  session log.
 - **Nothing crashes the loop.** Same rule as a stdio server that dies mid-session (spec §5.5).
 - **Nothing is silently dropped.** A call on an unavailable server returns an error naming the state
-  and the fix; it is never reported as a successful empty result.
+  and what is missing; it is never reported as a successful empty result.
 - **No background retry.** A retry that eventually succeeds would add tools to a session on its own
   schedule; the operator's next action is the retry.
-- **Errors carry no secrets.** The state and reason name the server, host, and — for auth — the fix.
-  They never include a header, a token, or a response body that could contain one.
+- **Errors carry no secrets.** The state and reason name the server and the host. They never include
+  a header, a token, or a response body that could contain one.
 
-**Revocation.**
+**Revocation** — part of the OAuth step, and none of it exists on this branch yet.
 
 - `styx mcp auth --revoke <server>` deletes that project's stored authorization; `--revoke --all`
   deletes every stored MCP authorization for the user. Both ask for confirmation, because a grant

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,10 +30,14 @@ type Server struct {
 	// Name is the server's identity in the MCP handshake.
 	Name string
 
-	mu       sync.Mutex
-	tools    map[string]*mcp.Tool
-	handler  Handler
-	sessions []*mcp.ServerSession
+	mu          sync.Mutex
+	tools       map[string]*mcp.Tool
+	handler     Handler
+	sessions    []*mcp.ServerSession
+	live        []*mcp.Server
+	sharedOnce  sync.Once
+	shared      *mcp.Server
+	lastSession *mcp.ServerSession
 }
 
 // New builds an empty fake server. Register tools with AddTool; a call with no
@@ -41,11 +46,43 @@ func New(name string) *Server {
 	return &Server{Name: name, tools: map[string]*mcp.Tool{}}
 }
 
-// AddTool registers one tool with the given input schema.
+// AddTool registers one tool with the given input schema. A tool added after a
+// connection is also added to every live server, which is what makes the SDK
+// send notifications/tools/list_changed to that client.
 func (s *Server) AddTool(name, description string, schema any) {
+	tool := &mcp.Tool{Name: name, Description: description, InputSchema: schema}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.tools[name] = &mcp.Tool{Name: name, Description: description, InputSchema: schema}
+	s.tools[name] = tool
+	live := append([]*mcp.Server(nil), s.live...)
+	handler := s.handler
+	s.mu.Unlock()
+	for _, server := range live {
+		server.AddTool(tool, s.toolHandler(handler))
+	}
+}
+
+// AskRoots sends a server-initiated roots/list request on the most recent
+// connection and returns the client's answer. It is how a test proves styx
+// refuses server-initiated requests: a refusal comes back as an error.
+func (s *Server) AskRoots(ctx context.Context) error {
+	s.mu.Lock()
+	session := s.lastSession
+	s.mu.Unlock()
+	if session == nil {
+		return errors.New("fakeserver: no connected session")
+	}
+	//nolint:staticcheck // refusing a deprecated server-initiated request is exactly what the test proves.
+	_, err := session.ListRoots(ctx, nil)
+	return err
+}
+
+// Handler serves this fake server over the real streamable-HTTP transport, for
+// the remote-connector tests. No subprocess and no network beyond httptest. One
+// server instance serves every session, like a real server process, so a tool
+// added later is announced on the connection that is open.
+func (s *Server) Handler() http.Handler {
+	s.sharedOnce.Do(func() { s.shared = s.newServer() })
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.shared }, nil)
 }
 
 // SetHandler installs the tool-call handler.
@@ -55,22 +92,32 @@ func (s *Server) SetHandler(h Handler) {
 	s.handler = h
 }
 
+// newServer builds one protocol server carrying the scripted tools, and
+// registers it so tools added later reach its clients.
+func (s *Server) newServer() *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: s.Name, Version: "1"}, nil)
+	s.mu.Lock()
+	tools := make([]*mcp.Tool, 0, len(s.tools))
+	for _, t := range s.tools {
+		tools = append(tools, t)
+	}
+	handler := s.handler
+	s.mu.Unlock()
+	for _, tool := range tools {
+		server.AddTool(tool, s.toolHandler(handler))
+	}
+	s.mu.Lock()
+	s.live = append(s.live, server)
+	s.mu.Unlock()
+	return server
+}
+
 // Connector returns a mcpclient.Connector that serves this fake server over an
 // in-memory transport. Every call gets a fresh session, so each connection is
 // independent.
 func (s *Server) Connector() mcpclient.Connector {
 	return func(ctx context.Context, _ mcpclient.Server) (*mcp.ClientSession, error) {
-		server := mcp.NewServer(&mcp.Implementation{Name: s.Name, Version: "1"}, nil)
-		s.mu.Lock()
-		tools := make([]*mcp.Tool, 0, len(s.tools))
-		for _, t := range s.tools {
-			tools = append(tools, t)
-		}
-		handler := s.handler
-		s.mu.Unlock()
-		for _, tool := range tools {
-			server.AddTool(tool, s.toolHandler(handler))
-		}
+		server := s.newServer()
 
 		serverTransport, clientTransport := mcp.NewInMemoryTransports()
 		serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -102,6 +149,11 @@ func (s *Server) Disconnect() {
 // toolHandler adapts the scripted handler to the SDK's handler shape.
 func (s *Server) toolHandler(handler Handler) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.Session != nil {
+			s.mu.Lock()
+			s.lastSession = req.Session
+			s.mu.Unlock()
+		}
 		args := map[string]any{}
 		if len(req.Params.Arguments) > 0 {
 			if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
