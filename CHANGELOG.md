@@ -12,6 +12,20 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- `web_search` is the harness's own search tool: query text out, third-party titles, URLs, and
+  snippets back, and never a page fetch. It carries no scope targets at all — a query has no
+  destination — and reaches Exa over plain HTTP from a compiled-in endpoint, reading `EXA_API_KEY`
+  from the environment and nowhere else. One attempt, no retries, 15s timeout, a byte cap on the
+  body, and redirects refused; a missing key fails the first search rather than the session. The
+  result envelope is plain text with a fixed untrusted header, `max_results` clamped to 1–20
+  (default 8), 300-character snippet caps, control characters stripped, and an explicit
+  `0 results` line. `roe.osint_allowed` is a new optional engagement-file flag (absent = forbidden)
+  that gates the call class `policy.Call.PublicReach`: absent or false hard-denies a search before
+  the rule table, so no project overlay can widen it; present, the call allows and audits in
+  engagement mode and prompts in safe mode, and it counts as network so `time_window` binds it.
+  `recon` and `webapp` gain the tool. A query it has already asked in this session is answered
+  from a session cache, so a repeat sends nothing and costs nothing; the result envelope and the
+  audit entry say when that happened. (#171)
 - Fan-out is taught in prompt text and stays legible when several runs are live. The
   `dispatch_subagent` description says independent tasks may be dispatched together in one turn;
   the red team workflow names the shapes — one `recon` run per segment at enumeration, `webapp`

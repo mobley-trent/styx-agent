@@ -88,6 +88,11 @@ type Record struct {
 	// could exploit is legible as one from its own trail. Empty for every call
 	// that is not exploit-class.
 	Autonomy string `json:"autonomy,omitempty"`
+	// CacheHit marks a call the harness answered from a cache it already held,
+	// so nothing was sent outside. It is a note on the decision, not a
+	// different decision: the model asked, and the trail records that it did
+	// (docs/web-search-and-osint.md §9).
+	CacheHit bool `json:"cache_hit,omitempty"`
 }
 
 // Writer appends one JSON object per decision to a per-session audit JSONL

@@ -263,6 +263,7 @@ func TestEngagementContextRendersROE(t *testing.T) {
 		"- app.acme.example",
 		"exploit-class tooling: forbidden",
 		"destructive-tagged calls: forbidden",
+		"public-source reach: forbidden (roe.osint_allowed is absent or false)",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("engagement prompt is missing %q", want)

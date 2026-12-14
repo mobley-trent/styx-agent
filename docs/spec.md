@@ -298,7 +298,7 @@ Decisions #6 and #8; the assembly ticket's fold note adds the skill tool here (#
 | `web_fetch` | harness-side URL fetch | scope-checked |
 | `browser_navigate` / `browser_read` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_download` | the harness's host browser: load a URL, read the page's numbered aria snapshot, act on a snapshot handle, or write a screenshot/download artifact | scope-checked (`browser_navigate.url`) |
 | `ssh_logs` | read-only remote log fetch over SSH; harness-enforced read-only command allowlist (cat/tail/grep/zgrep-class) | scope-checked |
-| `web_search` | harness-side web search through the compiled-in provider; results are untrusted third-party text and are never fetched | public-source reach (`roe.osint_allowed`) |
+| `web_search` | harness-side web search through the compiled-in provider; results are untrusted third-party text and are never fetched; a query already asked this session is answered from a session cache, so it sends nothing and costs nothing, and its result and audit entry say so | public-source reach (`roe.osint_allowed`) |
 | `dispatch_subagent` | spawn a role-preset subagent | n/a (delegates to its tools) |
 | `skill` | invoke a loaded agent skill (§8.4) | delegates to its steps |
 | `state_query` | read engagement state: entities, findings, neighborhood reads over the relationship graph | no |
@@ -380,7 +380,7 @@ Nothing bypasses this order — MCP tools included.
 | Preset | Tools | Network |
 |---|---|---|
 | `coder` | fs + bash/code_exec + state | none |
-| `recon` | web_fetch + browser_* + bash + fs-read + state | scope-checked |
+| `recon` | web_fetch + web_search + browser_* + bash + fs-read + state | scope-checked |
 | `exploit-dev` | exec + fs + web_fetch + browser_* + state | scope-checked, engagement-gated |
 | `log-triage` | fs-read + code_exec + state | none |
 
@@ -396,7 +396,8 @@ to read the API's own declaration.
 
 The six `browser_*` tools reach `recon` and `exploit-dev`, the two network-capable presets.
 `coder` and `log-triage` stay network-free, so a preset that declares no network carries no
-browser (docs/browser-and-proxy.md §6).
+browser (docs/browser-and-proxy.md §6). `web_search` reaches `recon` and `webapp`, and
+`roe.osint_allowed` gates it, not the preset (docs/web-search-and-osint.md §10).
 
 None receive `dispatch_subagent`. Presets are pack-agnostic (§8.5).
 
@@ -613,7 +614,10 @@ engagement state changes mid-session, so they cannot be part of that byte-stable
 - Per-session JSONL: `styx-audit-<timestamp>.jsonl` in the project dir. One JSON object
   per decision: timestamp, mode, tool name, **full verbatim params**, verdict
   (allow / prompt / allow-once / allow-session / deny / hard-deny), reason (in-scope match,
-  ROE flag, rule-table entry), subagent attribution, isolation state.
+  ROE flag, rule-table entry), subagent attribution, isolation state, and a `cache_hit` note on a
+  call the session cache answered instead of the outside world. The note is taken at admission, so
+  two identical calls admitted before either runs can both lack it
+  ([`docs/web-search-and-osint.md`](web-search-and-osint.md) §9).
 - The audit file is the forensic record of what the agent attempted; local and
   operator-owned. Secrets and real engagement targets never leave the operator's machine
   except into the audit file itself.
@@ -653,7 +657,9 @@ ship in v1 and are **always available**; there is no persona or mode switching.
   norms. Tools: the built-in set, no network beyond `web_fetch`. Default preset: `coder`.
 - **Red team — four-phase lifecycle:** recon (passive→active) → enumeration/scanning →
   exploitation (**hard-gated by `exploit_allowed`**) → post-exploit (privesc, persistence
-  *documentation*, reporting). Each phase's workflow prompt names its tools, which preset
+  *documentation*, reporting). Recon reaches the public record with `web_search`, which
+  `roe.osint_allowed` gates: absent the flag the call is hard-denied, and a reworded query is
+  denied too. Each phase's workflow prompt names its tools, which preset
   to dispatch (recon phase → `recon`, exploit-dev phase → `exploit-dev`), and **stop
   conditions** (ROE boundaries, time_window, scope edges).
 - **RE & malware — static default, detonation gated:** static analysis (Ghidra headless /

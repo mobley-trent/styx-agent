@@ -30,6 +30,11 @@ type Tool struct {
 	Destructive bool
 	// ExploitClass tags the call as exploit-class tooling (§6.3).
 	ExploitClass bool
+	// PublicReach tags the call as reaching a host the engagement does not
+	// authorize, on the run's behalf — a search query handed to a provider
+	// (ADR-0018). It carries no Targets: a public-reach call has no
+	// destination for scope to check.
+	PublicReach bool
 	// Lenient marks a tool the provider must not schema-enforce. Built-in
 	// tools are always strict (§3.3), so the zero value is strict. An MCP tool
 	// is lenient: the harness validates its arguments itself (§5.5), and a
@@ -47,6 +52,12 @@ type Tool struct {
 	// Targets maps the call's arguments onto the concrete destinations it
 	// intends to touch (§7.2). Pure file tools leave it nil.
 	Targets func(args map[string]any) []policy.Target
+	// CacheHit reports whether this call will be answered from a cache the
+	// harness already holds, so it reaches nothing outside. The loop asks
+	// before execution, because the audit record is written first (spec §5.3)
+	// and the record must say so; the handler still produces the answer. Nil
+	// means the tool has no cache.
+	CacheHit func(args map[string]any) bool
 }
 
 // Descriptor is the tool's descriptor as the model sees it. Built-in tools

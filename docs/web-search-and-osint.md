@@ -76,7 +76,19 @@ Queries are audited verbatim (§4) precisely so this is legible afterwards.
 
 **Transport.** One `POST` to the compiled-in `https://api.exa.ai/search` endpoint, 15-second
 timeout, response body read through a byte cap, redirects refused (the endpoint is fixed; a
-redirect is a configuration surprise, not a hops question). No retry (§8).
+redirect is a configuration surprise, not a hops question). No retry (§8). The client always sends
+`type: "lite"`, the provider's low-cost type: the same title / URL / highlight shape at $4 per 1k
+requests instead of the default `auto`'s $7 (§9). `lite` serves page content from the provider's
+cache, so a result with no cached copy is left out of the response.
+
+**The session cache.** The harness wraps the client in `search.Cached` once, when it builds the
+provider, so the cache lives as long as the run. The same query text with the same `max_results`
+asks the provider once: the repeat is answered from memory, sends nothing, and costs nothing. A
+repeat that arrives while the first call is still running joins that call instead of starting a
+second. The key is the query and the cap, so a caller asking for more results than the first asked
+for is a new request. A failure is not kept — the next call tries the provider again — and the call
+is still audited and still passes `roe.osint_allowed`, because the permission covers the intent and
+the answer is still third-party text.
 
 ## 4. What authorizes a query
 
@@ -111,6 +123,9 @@ flag; the audit records each query verbatim as the record of what left the machi
 (`allow` / `prompt`+`allow-once` / `hard-deny`), reason (`public-reach` class, `roe.osint_allowed`,
 rule-table match), subagent attribution. The audit already holds full verbatim params (spec §7.5),
 so a query is recorded because it is a param — the reason is what makes it legible as disclosure.
+A call the session cache answers carries `cache_hit: true` on the same entry: the model asked, so
+the decision is still recorded, and the note says nothing left the machine. The decision itself is
+unchanged — a hit is still gated by `roe.osint_allowed` and still resolved by the rule table.
 
 ## 5. The result envelope
 
@@ -135,6 +150,10 @@ Rules the handler enforces, not the prompt:
   trimmed and control characters stripped, so a result cannot inject terminal escapes into the TUI.
 - **Zero results is success**, with an explicit `0 results` line — never an empty string, which the
   model would read as a failed call.
+- **A cache hit says so.** A repeat of the same query and `max_results` adds one line after the
+  query — `[cache hit: this exact query already ran in this session, so nothing was sent to exa]` —
+  so the saving is visible in the transcript, not only on the bill (§9). The first call's envelope
+  carries no such line, and the audit entry for the repeat carries `cache_hit` (§4).
 - **The header is fixed** and names the provider and the untrusted status. There is no digest step:
   summarizing results would need a model call, add cost, and launder injected text through the
   model's own voice — the worst of both.
@@ -195,6 +214,7 @@ and hides a rate limit the model could have worked around by asking something el
 | 429 | tool error: rate or plan limit, with the status and no retry |
 | 5xx / transport error | tool error naming the endpoint and the failure |
 | Malformed or empty response | tool error; never a silent empty result list |
+| Same query and `max_results` again in one session | answered from the session cache: no request, no cost, and the envelope says so (§5, §9) |
 | Query empty after trimming | refused before the request |
 | Query > 512 chars | truncated, and the envelope says so |
 
@@ -204,12 +224,33 @@ and hides a rate limit the model could have worked around by asking something el
 usage accounting ([`docs/budget-cap.md`](budget-cap.md), ADR-0010); a provider call is not a model
 turn, and pricing one would be the pre-call estimate that ADR-0010 forbids. So the ceiling bounds
 model spend only, stated plainly here rather than implied by silence; an operator who cares about
-provider spend bounds it with `max_results` and their plan.
+provider spend bounds it with `max_results` and their plan. The client asks for the `lite` search
+type, so a search bills at $4 per 1,000 requests rather than the provider default's $7. The default
+8 results stay inside the 10 a request includes; a caller that asks for more than 10 pays $1 per
+1,000 extra results.
+
+**A repeat is free, and it says so.** The same query with the same `max_results` inside one session
+never leaves the machine: the provider is asked once and the session cache answers the rest (§3).
+That bounds the two costs an agent loop creates — re-asking the same question after a compaction,
+and several subagents asking it in the same fan-out. The repeat is not silent: its result envelope
+states the hit (§5), and its audit entry carries `cache_hit` (§4), so an operator sees the saving
+without reading the provider's bill.
+
+**One limit, stated rather than implied.** The audit note is taken when the call is admitted,
+because the record is written before execution (spec §5.3). Two identical calls admitted in the
+same fan-out, before either has run, are both admitted as misses: those two lines can lack
+`cache_hit` even though only one request was sent. The envelopes stay right — the call that joined
+still says it sent nothing — and any later repeat is noted. Making the record exact would mean
+reserving the cache at admission and releasing it on every path that does not execute; a missed
+release would leave every later caller waiting on a request nobody sends, which is worse than a
+missing note.
 
 ## 10. Subagents
 
 `web_search` joins **`recon`** (passive collection is its stated role) and **`webapp`** (advisory
-and CVE lookups for the stack under test). Not `exploit-dev`, whose reach is the target; not a
+and CVE lookups for the stack under test). The pack's recon phase names it (spec §8.3), with the
+gate and its cost: without `roe.osint_allowed` the call is denied, and a reworded query earns the
+same denial. Not `exploit-dev`, whose reach is the target; not a
 `NetworkNone` preset, which the registry enforces rather than trusts — `networkTools` gains
 `web_search`, so a preset declared `none` that carries it is a test failure.
 

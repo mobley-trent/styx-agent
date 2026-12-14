@@ -19,6 +19,11 @@ type Call struct {
 	// ExploitClass marks the call as exploit-class tooling (§6.3), tagged by
 	// the tool registry the same way.
 	ExploitClass bool
+	// PublicReach marks a call that reaches a host the engagement does not
+	// authorize, on the run's behalf — a search query handed to a provider
+	// (ADR-0018). It is targetless by construction, so scope has nothing to
+	// check; the ROE's osint_allowed flag is what authorizes it.
+	PublicReach bool
 }
 
 // Target is one concrete network/exec destination a call intends to touch.

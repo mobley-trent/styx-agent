@@ -845,6 +845,7 @@ func (l *Loop) admit(ctx context.Context, repairer *repair.Repairer, call model.
 		ScopeTargets: toolTargets(tool, params),
 		Destructive:  tool.Destructive,
 		ExploitClass: tool.ExploitClass,
+		PublicReach:  tool.PublicReach,
 	})
 
 	// 3. Resolve a prompt live (§6.4).
@@ -855,8 +856,17 @@ func (l *Loop) admit(ctx context.Context, repairer *repair.Repairer, call model.
 		return adm, nil
 	}
 
-	// 4. Audit write, before execution. Fail closed (§6.5).
-	if err := l.writeAudit(call, params, auditVerdict, reason, tool.ExploitClass); err != nil {
+	// 4. Audit write, before execution. Fail closed (§6.5). A call the
+	// session cache will answer is noted as one: the decision is unchanged and
+	// nothing leaves the machine, and the record on its own shows both
+	// (docs/web-search-and-osint.md §9). A denied call is never probed: it will
+	// not run, so it answers nothing. Two identical calls admitted before
+	// either runs both miss here, and the doc states that limit (§9).
+	var cacheHit bool
+	if auditVerdict != audit.VerdictDeny && auditVerdict != audit.VerdictHardDeny {
+		cacheHit = tool.CacheHit != nil && tool.CacheHit(params)
+	}
+	if err := l.writeAudit(call, params, auditVerdict, reason, tool.ExploitClass, cacheHit); err != nil {
 		adm.content = fmt.Sprintf("tool call denied: the audit trail could not be written (%v)", err)
 		l.emitEvent(sessions.Event{Kind: sessions.KindError, Turn: turn, Tool: call.Name, Failure: adm.content})
 		l.emitEvent(sessions.Event{Kind: sessions.KindToolResult, Turn: turn, Tool: call.Name, CallID: call.ID, Failure: adm.content})
@@ -943,9 +953,10 @@ func (l *Loop) resolve(ctx context.Context, verdict policy.VerdictResult, call m
 	}
 }
 
-// writeAudit appends one decision to the audit trail. A nil writer is a
+// writeAudit appends one decision to the audit trail, noting whether a cache
+// will answer the call instead of the outside world. A nil writer is a
 // fail-closed writer: nothing is recorded, so nothing runs.
-func (l *Loop) writeAudit(call model.ToolCall, params map[string]any, verdict audit.Verdict, reason policy.Reason, exploitClass bool) error {
+func (l *Loop) writeAudit(call model.ToolCall, params map[string]any, verdict audit.Verdict, reason policy.Reason, exploitClass, cacheHit bool) error {
 	if l.audit == nil {
 		return errors.New("no audit writer configured")
 	}
@@ -957,6 +968,7 @@ func (l *Loop) writeAudit(call model.ToolCall, params map[string]any, verdict au
 		Reason:    string(reason),
 		Subagent:  l.subagent,
 		Isolation: l.isolation(),
+		CacheHit:  cacheHit,
 	}
 	// An exploit-class decision records the level that governed it, so an
 	// exploit approved without a prompt is visible as one in the forensic

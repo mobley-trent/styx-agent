@@ -67,7 +67,9 @@ DEEPSEEK_API_KEY=... ./styx   # run in a repo (safe mode by default)
 ```
 
 Secrets are environment-only: `DEEPSEEK_API_KEY` is read from the environment
-and never written to disk or into model context. `styx --engagement <file>`
+and never written to disk or into model context. `EXA_API_KEY` works the same
+way and is optional: it is the search provider's key, and `web_search` returns
+a tool error naming the variable until you export it. `styx --engagement <file>`
 activates engagement mode through the engagement gate; without it, safe mode
 is the default.
 

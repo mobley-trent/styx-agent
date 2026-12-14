@@ -221,6 +221,15 @@ func TestDefaultRules(t *testing.T) {
 				t.Errorf("delegation rule %d = %v in safe mode, %v in engagement mode; want prompt then allow",
 					i, safe.Rules[i].Action, eng.Rules[i].Action)
 			}
+		case safe.Rules[i].Tool == "web_search":
+			// Public-source reach is the third fork: safe mode has no written
+			// permission to stand behind, so it prompts; engagement mode allows
+			// only after ROE.Check has bound the call to roe.osint_allowed
+			// (ADR-0018, docs/web-search-and-osint.md §4).
+			if safe.Rules[i].Action != VerdictPrompt || eng.Rules[i].Action != VerdictAllow {
+				t.Errorf("search rule %d = %v in safe mode, %v in engagement mode; want prompt then allow",
+					i, safe.Rules[i].Action, eng.Rules[i].Action)
+			}
 		default:
 			t.Errorf("default table rule %d differs between modes: %+v vs %+v", i, safe.Rules[i], eng.Rules[i])
 		}

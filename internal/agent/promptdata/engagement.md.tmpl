@@ -7,6 +7,7 @@ Authorized targets (advisory — the harness enforces scope):
 {{end}}
 Rules of engagement:
 - {{.Posture.Exploit}}
+- {{.Posture.OSINT}}
 - destructive-tagged calls: {{if .DestructiveForbidden}}forbidden{{else}}allowed{{end}}
 {{- if .Posture.Window}}
 - {{.Posture.Window}}
