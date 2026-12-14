@@ -3,9 +3,12 @@ package mcpclient_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 
@@ -89,5 +92,63 @@ func TestHTTPConnectorRefusesServerInitiatedRequests(t *testing.T) {
 	}
 	if !rec.hasDetail("refused a server-initiated request (roots/list)") {
 		t.Errorf("events = %+v, want one note naming the refusal", rec.events)
+	}
+}
+
+// TestHTTPConnectorRefusesAnOversizedNotification covers §3's second bound: the
+// standalone notification stream is exempt from the body cap (it spans the
+// session), so max_response_bytes must bound one event on it instead. A single
+// event that never terminates at the cap is refused, not buffered, and the
+// failure is visible rather than a stream that grows in memory.
+func TestHTTPConnectorRefusesAnOversizedNotification(t *testing.T) {
+	f := scanServer()
+	inner := f.Handler()
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			inner.ServeHTTP(w, r)
+			return
+		}
+		// The notification stream: one well-formed 64 KiB notification, sent as
+		// a single data field that never terminates, and then held open. A
+		// client with no event cap would sit on it and wait for more, so the
+		// test's timeout is what catches that.
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			return
+		}
+		event := `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"` +
+			strings.Repeat("x", 64<<10) + `"}}`
+		_, _ = io.WriteString(w, "data: "+event)
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	defer httpServer.Close()
+
+	srv := remoteServer(httpServer.URL)
+	srv.MaxResponseBytes = 8192
+	srv.MaxRetries = 0
+
+	session, err := mcpclient.NewHTTPConnector().Connect(context.Background(), srv)
+	if err != nil {
+		t.Fatalf("Connect() = %v, want a live session before the event", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	done := make(chan error, 1)
+	go func() { done <- session.Wait() }()
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the oversized event was buffered for 5s; max_response_bytes must refuse it")
+	}
+	if err == nil {
+		t.Fatal("the session ended cleanly; an oversized event must be refused with an error")
+	}
+	for _, want := range []string{"SSE event exceeded", "8192"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("session error = %q, want it to contain %q", err, want)
+		}
 	}
 }
