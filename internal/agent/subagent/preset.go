@@ -172,7 +172,7 @@ var presets = []Preset{
 	{
 		Name:        "recon",
 		Description: "Reconnaissance within the engagement scope: passive collection, then active probes.",
-		Tools:       append([]string{"web_fetch", "browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_download", "bash", "read_file", "glob", "grep"}, stateTools...),
+		Tools:       append([]string{"web_fetch", "web_search", "browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_download", "bash", "read_file", "glob", "grep"}, stateTools...),
 		MaxTurns:    DefaultMaxTurns,
 		Network:     NetworkScope,
 		section:     reconSection,

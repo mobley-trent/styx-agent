@@ -37,6 +37,7 @@ import (
 	"github.com/mobley-trent/styx-agent/internal/netfetch"
 	"github.com/mobley-trent/styx-agent/internal/parsers"
 	"github.com/mobley-trent/styx-agent/internal/policy"
+	"github.com/mobley-trent/styx-agent/internal/search"
 	"github.com/mobley-trent/styx-agent/internal/sessions"
 	"github.com/mobley-trent/styx-agent/internal/skillpacks"
 	"github.com/mobley-trent/styx-agent/internal/skills"
@@ -259,6 +260,10 @@ type Harness struct {
 	proxyAddr            string
 	fetcher              agent.Fetcher
 	logFetcher           agent.LogFetcher
+	// searchProvider is the session's web-search provider, built once from
+	// EXA_API_KEY (docs/web-search-and-osint.md §3). The key is read once and
+	// never rendered.
+	searchProvider *search.Exa
 	// notifier is the opt-out update notifier, or nil when it is disabled
 	// (config, env, source build, or an engagement active at startup) (§12.3).
 	notifier *update.Notifier
@@ -732,6 +737,12 @@ func (h *Harness) configure() error {
 		agent.CodeExecTool(exec),
 		agent.WebFetchTool(fetcher),
 		agent.SSHLogsTool(logFetcher),
+		// Web search reaches a provider host the engagement does not
+		// authorize, so it carries no scope targets and is gated per call by
+		// roe.osint_allowed (ADR-0018, docs/web-search-and-osint.md §4). The
+		// key is read from the environment once, here; its absence fails the
+		// first search, not the session.
+		agent.WebSearchTool(h.webSearchProvider()),
 		agent.ProposePlanTool(),
 		// The state tools are registered in both modes: the default rule table
 		// denies them in safe mode (there is no store to touch) and allows them,
@@ -1127,6 +1138,19 @@ func (h *Harness) networkTooling(eng *engagement.Engagement) (agent.Fetcher, age
 	}
 	f := netfetch.New(netfetch.Options{Scope: scope})
 	return f, f
+}
+
+// webSearchProvider returns the session's web-search provider, built once on
+// first use (docs/web-search-and-osint.md §3). EXA_API_KEY is read here and
+// nowhere else; its absence is not a startup refusal, so the first search
+// fails naming the variable (fail on demand).
+func (h *Harness) webSearchProvider() search.Provider {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.searchProvider == nil {
+		h.searchProvider = search.ExaFromEnv()
+	}
+	return h.searchProvider
 }
 
 // ActivateEngagement runs the in-session door of the engagement gate (§7.2):
@@ -1536,6 +1560,7 @@ func engagementContext(eng *engagement.Engagement, changed []string) *agent.Enga
 		ExploitAllowed:       eng.ROE().ExploitAllowed,
 		ExploitAuto:          eng.ROE().AutonomyLevel() == policy.AutonomyAuto,
 		DestructiveForbidden: eng.ROE().DestructiveForbidden,
+		OSINTAllowed:         eng.ROE().OSINTAllowed,
 		Changed:              changed,
 	}
 	if w := eng.ROE().TimeWindow; w != nil {

@@ -66,6 +66,11 @@ type roeDoc struct {
 	// restrictive one (prompt), so absence is not ambiguous the way an absent
 	// destructive_forbidden would be (docs/exploitation-phase.md §2).
 	ExploitationAutonomy *string `yaml:"exploitation_autonomy"`
+	// OSINTAllowed is the public-source reach permission (ADR-0018). It is
+	// optional because requiring it would refuse every engagement file already
+	// written, and absence is unambiguous: the restrictive value is the
+	// default, so an omitted key means forbidden.
+	OSINTAllowed *bool `yaml:"osint_allowed"`
 }
 
 // windowDoc is the optional ROE time window (§7.1). TZ is an IANA location
@@ -347,6 +352,8 @@ func parseROE(doc *roeDoc) (*policy.ROE, []error) {
 		DestructiveForbidden: *doc.DestructiveForbidden,
 		TimeWindow:           window,
 		ExploitationAutonomy: autonomy,
+		// Absent means forbidden: the restrictive value needs no declaration.
+		OSINTAllowed: doc.OSINTAllowed != nil && *doc.OSINTAllowed,
 	}, nil
 }
 

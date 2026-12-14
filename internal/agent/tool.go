@@ -30,6 +30,11 @@ type Tool struct {
 	Destructive bool
 	// ExploitClass tags the call as exploit-class tooling (§6.3).
 	ExploitClass bool
+	// PublicReach tags the call as reaching a host the engagement does not
+	// authorize, on the run's behalf — a search query handed to a provider
+	// (ADR-0018). It carries no Targets: a public-reach call has no
+	// destination for scope to check.
+	PublicReach bool
 	// Lenient marks a tool the provider must not schema-enforce. Built-in
 	// tools are always strict (§3.3), so the zero value is strict. An MCP tool
 	// is lenient: the harness validates its arguments itself (§5.5), and a

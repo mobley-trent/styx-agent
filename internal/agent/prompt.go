@@ -52,6 +52,9 @@ type EngagementContext struct {
 	// TimeWindow is the rendered ROE time window ("08:00–18:00
 	// America/New_York"), empty when the file declares none.
 	TimeWindow string
+	// OSINTAllowed mirrors roe.osint_allowed: whether a public-reach call — a
+	// search query handed to a provider — is authorized (ADR-0018).
+	OSINTAllowed bool
 	// Changed are the operations a diff-scoped run's change touched on the
 	// narrowed hosts, as "POST /users/{id}" (docs/api-spec-targets.md §5.3).
 	// They aim the run at the change and authorize nothing: scope stays
@@ -73,13 +76,19 @@ type ROEPosture struct {
 	Window string
 	// Expiry is the expiry sentence, empty when the file is evergreen.
 	Expiry string
+	// OSINT is the public-source reach sentence (§7.4): whether a search query
+	// may leave the machine (ADR-0018).
+	OSINT string
 }
 
 // Posture renders the engagement's ROE posture. It is the same function the
 // engagement frame of a specialist run consumes, so the two renderings can
 // never disagree about what the operator authorized.
 func (c EngagementContext) Posture() ROEPosture {
-	p := ROEPosture{Exploit: "exploit-class tooling: " + c.exploitPosture()}
+	p := ROEPosture{
+		Exploit: "exploit-class tooling: " + c.exploitPosture(),
+		OSINT:   "public-source reach: " + c.osintPosture(),
+	}
 	if c.TimeWindow != "" {
 		p.Window = "time window: " + c.TimeWindow
 	}
@@ -100,6 +109,15 @@ func (c EngagementContext) exploitPosture() string {
 	default:
 		return "allowed (prompts in scope)"
 	}
+}
+
+// osintPosture is the public-source reach posture: the osint_allowed flag,
+// which is absent-or-false by default (ADR-0018).
+func (c EngagementContext) osintPosture() string {
+	if !c.OSINTAllowed {
+		return "forbidden (roe.osint_allowed is absent or false)"
+	}
+	return "allowed (roe.osint_allowed)"
 }
 
 // engagementPrompt is the engagement template's data: the context itself plus

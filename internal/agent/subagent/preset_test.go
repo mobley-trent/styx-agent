@@ -25,7 +25,7 @@ func TestPresetsMatchSpec(t *testing.T) {
 		// them. The critic gets the read-only bundle instead
 		// (docs/specialist-subagents.md §2, ADR-0017).
 		{"coder", []string{"read_file", "write_file", "edit_file", "glob", "grep", "bash", "code_exec"}, stateTools, NetworkNone, false, false},
-		{"recon", []string{"web_fetch", "browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_download", "bash", "read_file", "glob", "grep"}, stateTools, NetworkScope, false, false},
+		{"recon", []string{"web_fetch", "web_search", "browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_download", "bash", "read_file", "glob", "grep"}, stateTools, NetworkScope, false, false},
 		{"exploit-dev", []string{"bash", "code_exec", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch", "browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_download"}, stateTools, NetworkScope, true, true},
 		{"log-triage", []string{"read_file", "glob", "grep", "code_exec"}, stateTools, NetworkNone, false, false},
 		{"webapp", append([]string{"web_fetch", "web_search", "bash", "read_file", "glob", "grep"}, append(agent.BrowserToolNames(), interceptProxyTools...)...), stateTools, NetworkScope, true, false},

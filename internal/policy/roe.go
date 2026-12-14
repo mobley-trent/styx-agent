@@ -63,6 +63,10 @@ type ROE struct {
 	// ExploitationAutonomy is the exploit approval dial (optional in the file,
 	// defaulted to prompt). Empty reads as prompt.
 	ExploitationAutonomy Autonomy
+	// OSINTAllowed authorizes public-source reach — a call that reaches a host
+	// the engagement does not authorize, on the run's behalf (ADR-0018).
+	// Absent in the file means forbidden.
+	OSINTAllowed bool
 }
 
 // AutonomyLevel is the exploitation approval level, defaulting to prompt when
@@ -81,8 +85,8 @@ func (r *ROE) AutonomyLevel() Autonomy {
 //
 // The ROE limits bind by call class: exploit-class calls need
 // ExploitAllowed; destructive-tagged calls fail when DestructiveForbidden;
-// network/exec calls must land inside the time window. Plain read-only tools
-// trip none of these limits.
+// public-reach calls need OSINTAllowed; network/exec calls must land inside
+// the time window. Plain read-only tools trip none of these limits.
 func (r *ROE) Check(call Call, now time.Time) error {
 	if r == nil {
 		return nil
@@ -92,6 +96,12 @@ func (r *ROE) Check(call Call, now time.Time) error {
 	}
 	if call.Destructive && r.DestructiveForbidden {
 		return errors.New("ROE: destructive_forbidden is true — destructive-tagged calls are hard-denied")
+	}
+	// Public reach is disclosure about the target, not an action against it, so
+	// the target pool can never authorize it (ADR-0018). The refusal names the
+	// key so it is actionable rather than mysterious.
+	if call.PublicReach && !r.OSINTAllowed {
+		return errors.New("ROE: roe.osint_allowed is absent or false — public-source reach is hard-denied; add osint_allowed: true to the engagement file to permit it")
 	}
 	if call.NetworkOrExec() && r.TimeWindow != nil {
 		if inWindow, err := r.TimeWindow.contains(now); err != nil {
@@ -108,9 +118,10 @@ func (r *ROE) Check(call Call, now time.Time) error {
 // class the time_window limit binds (§6.3: "network/exec outside the window
 // denied regardless of scope"). A call counts when it carries concrete
 // targets (network), is tagged exploit-class (inherently execution-shaped),
-// or invokes an exec tool; read-only file tools do not.
+// reaches a host the engagement does not authorize (public reach), or invokes
+// an exec tool; read-only file tools do not.
 func (c Call) NetworkOrExec() bool {
-	if len(c.ScopeTargets) > 0 || c.ExploitClass {
+	if len(c.ScopeTargets) > 0 || c.ExploitClass || c.PublicReach {
 		return true
 	}
 	switch c.Tool {

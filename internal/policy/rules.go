@@ -120,6 +120,14 @@ func DefaultRules(mode Mode) *RuleTable {
 	if mode == ModeEngagement {
 		dispatchAction = VerdictAllow
 	}
+	// Web search's verdict forks by mode for the same reason (ADR-0018, §4 of
+	// docs/web-search-and-osint.md): engagement mode has a written
+	// osint_allowed permission behind it and allows, audited; safe mode has no
+	// engagement file to carry one, so a human is asked.
+	webSearchAction := VerdictPrompt
+	if mode == ModeEngagement {
+		webSearchAction = VerdictAllow
+	}
 	rules := []Rule{
 		// Permissive reads.
 		{Tool: "read_file", Action: VerdictAllow, Source: "default"},
@@ -133,6 +141,10 @@ func DefaultRules(mode Mode) *RuleTable {
 		{Tool: "code_exec", Action: VerdictPrompt, Source: "default"},
 		{Tool: "web_fetch", Action: VerdictPrompt, Source: "default"},
 		{Tool: "ssh_logs", Action: VerdictPrompt, Source: "default"},
+		// Web search is targetless, so the table is what resolves it — but only
+		// after ROE.Check has passed, which is where roe.osint_allowed binds
+		// (ADR-0018: the permission, never the pool, authorizes disclosure).
+		{Tool: "web_search", Action: webSearchAction, Source: "default"},
 		// The browser is a network capability with the same shape as web_fetch:
 		// it prompts in both modes, and engagement scope — never the mode flag —
 		// is what widens a navigate whose host is in scope

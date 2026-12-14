@@ -845,6 +845,7 @@ func (l *Loop) admit(ctx context.Context, repairer *repair.Repairer, call model.
 		ScopeTargets: toolTargets(tool, params),
 		Destructive:  tool.Destructive,
 		ExploitClass: tool.ExploitClass,
+		PublicReach:  tool.PublicReach,
 	})
 
 	// 3. Resolve a prompt live (§6.4).

@@ -23,6 +23,7 @@ func TestBuiltinToolSchemasAreStrictCompliant(t *testing.T) {
 		CodeExecTool(nil),
 		WebFetchTool(nil),
 		SSHLogsTool(nil),
+		WebSearchTool(nil),
 		BrowserNavigateTool(nil),
 		BrowserReadTool(nil),
 		BrowserClickTool(nil),
