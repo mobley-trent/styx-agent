@@ -39,13 +39,19 @@ var (
 type HTTPConnector struct {
 	mu   sync.Mutex
 	last map[string]*responseStatus
+	// caps is the last connection's response cap per server, so a call that
+	// the cap cut can say so (docs/mcp-remote-and-oauth.md §3).
+	caps map[string]*responseCap
 }
 
 // NewHTTPConnector builds the remote connector. One connector serves every
 // configured server; each connection gets its own HTTP client built from that
 // entry's limits.
 func NewHTTPConnector() *HTTPConnector {
-	return &HTTPConnector{last: map[string]*responseStatus{}}
+	return &HTTPConnector{
+		last: map[string]*responseStatus{},
+		caps: map[string]*responseCap{},
+	}
 }
 
 // Connect dials one remote server, initializes the session, and returns it.
@@ -61,8 +67,10 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 		}
 	}
 	status := &responseStatus{host: hostOf(srv.URL)}
+	state := &responseCap{limit: srv.MaxResponseBytes}
 	h.mu.Lock()
 	h.last[srv.Name] = status
+	h.caps[srv.Name] = state
 	h.mu.Unlock()
 
 	opts := &mcp.ClientOptions{
@@ -99,10 +107,13 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 	defer cancel()
 
 	transport := &mcp.StreamableClientTransport{
-		Endpoint:     srv.URL,
-		HTTPClient:   newHTTPClient(srv, token, status),
-		MaxRetries:   srv.MaxRetries,
-		MaxEventSize: srv.MaxResponseBytes,
+		Endpoint:   srv.URL,
+		HTTPClient: newHTTPClient(srv, token, status, state),
+		MaxRetries: srv.MaxRetries,
+		// The cap rides on the response body, so it also bounds one SSE
+		// event. The SDK's own per-event cap would cut the same stream at a
+		// second, invisible limit, so it is disabled: one cap, one statement.
+		MaxEventSize: -1,
 	}
 	session, err := client.Connect(connectCtx, transport, nil)
 	if err != nil {
@@ -135,6 +146,55 @@ func refuseServerRequests(refused func(method string)) mcp.Middleware {
 	}
 }
 
+// Truncation reports the cap of that server's last connection and whether a
+// response body was cut at it since the last ResetTruncation.
+func (h *HTTPConnector) Truncation(server string) (int, bool) {
+	h.mu.Lock()
+	state := h.caps[server]
+	h.mu.Unlock()
+	if state == nil {
+		return 0, false
+	}
+	return state.state()
+}
+
+// ResetTruncation clears that server's cut flag before a call, so each tool
+// result reports its own truncation and no earlier one.
+func (h *HTTPConnector) ResetTruncation(server string) {
+	h.mu.Lock()
+	state := h.caps[server]
+	h.mu.Unlock()
+	if state != nil {
+		state.reset()
+	}
+}
+
+// responseCap is one connection's response cap and whether it bit.
+type responseCap struct {
+	limit int
+
+	mu  sync.Mutex
+	cut bool
+}
+
+func (c *responseCap) record() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cut = true
+}
+
+func (c *responseCap) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cut = false
+}
+
+func (c *responseCap) state() (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.limit, c.cut
+}
+
 // AuthError reports the authorization verdict of that server's last
 // connection, or nil when the server did not reject the request.
 func (h *HTTPConnector) AuthError(server string) error {
@@ -150,7 +210,7 @@ func (h *HTTPConnector) AuthError(server string) error {
 // newHTTPClient builds one server's HTTP client from its limits, never
 // http.DefaultClient (docs/mcp-remote-and-oauth.md §4): the entry's timeouts,
 // the response cap, and no redirect following.
-func newHTTPClient(srv Server, token string, status *responseStatus) *http.Client {
+func newHTTPClient(srv Server, token string, status *responseStatus, state *responseCap) *http.Client {
 	dialTimeout := srv.ConnectTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = 10 * time.Second
@@ -164,7 +224,7 @@ func newHTTPClient(srv Server, token string, status *responseStatus) *http.Clien
 	}
 	var rt http.RoundTripper = base
 	if srv.MaxResponseBytes > 0 {
-		rt = capTransport{next: rt, max: int64(srv.MaxResponseBytes)}
+		rt = capTransport{next: rt, max: int64(srv.MaxResponseBytes), state: state}
 	}
 	if token != "" {
 		rt = bearerTransport{next: rt, token: token}
@@ -237,11 +297,14 @@ func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return b.next.RoundTrip(r)
 }
 
-// capTransport bounds one response body. A chatty server must not eat the
-// context window; the SDK's MaxEventSize bounds a single SSE event the same way.
+// capTransport bounds one response body, so a chatty server cannot eat the
+// context window. It leaves GET alone: that is the long-lived notification
+// stream, which carries small events over the whole session rather than one
+// response.
 type capTransport struct {
-	next http.RoundTripper
-	max  int64
+	next  http.RoundTripper
+	max   int64
+	state *responseCap
 }
 
 func (t capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -249,20 +312,24 @@ func (t capTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.Body != nil {
-		resp.Body = &cappedBody{ReadCloser: resp.Body, remaining: t.max}
+	if resp.Body != nil && req.Method != http.MethodGet {
+		resp.Body = &cappedBody{ReadCloser: resp.Body, remaining: t.max, state: t.state}
 	}
 	return resp, nil
 }
 
-// cappedBody stops a body at its byte cap.
+// cappedBody stops a body at its byte cap and records that it did.
 type cappedBody struct {
 	io.ReadCloser
 	remaining int64
+	state     *responseCap
 }
 
 func (c *cappedBody) Read(p []byte) (int, error) {
 	if c.remaining <= 0 {
+		if c.state != nil {
+			c.state.record()
+		}
 		return 0, io.EOF
 	}
 	if int64(len(p)) > c.remaining {

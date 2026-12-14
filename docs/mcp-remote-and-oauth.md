@@ -119,9 +119,16 @@ None of these are optional, which is why they have defaults rather than being un
 - **A hung server must not hang the harness.** `timeout` bounds one request; a discovery call, a
   tool call, and a token refresh each get their own budget. Expiry is a tool-level error naming the
   server and the elapsed budget, never a blocked loop.
-- **A chatty server must not eat the context window.** `max_response_bytes` caps one response body
-  and one SSE event, and truncation is stated in the result the model receives — the same contract
-  tool-output truncation already has at capture (spec §4.5).
+- **A chatty server must not eat the context window.** `max_response_bytes` caps one response body,
+  which bounds each SSE event that rides inside it; the SDK's own per-event cap is disabled so there
+  is one cap and one statement. The long-lived notification stream is exempt: it spans the session
+  and carries small events, so cutting it would end the tool-list watch rather than a result.
+  **A cut body says so.** The body cannot be decoded past the cap, so there is no partial result to
+  annotate: the tool error the model receives names the server, `max_response_bytes`, the limit it
+  hit, and the fix (ask the server for a smaller result) — the same "nothing dropped without saying
+  so" contract tool-output truncation has at capture (spec §4.5). A result that survives the cap
+  carries no truncation line. A cut fails the transport, so the connection drops as §9 describes and
+  the next call reconnects on demand.
 - **Retries are bounded and visible.** `max_retries` covers a failed request, and exhausting it is a
   tool error. There is no background reconnect loop (§9).
 

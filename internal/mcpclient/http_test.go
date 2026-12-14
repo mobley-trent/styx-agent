@@ -226,3 +226,53 @@ func TestManagerReconnectsOnTheNextCallAfterADrop(t *testing.T) {
 		t.Errorf("status = %q, want ready after the reconnect", statuses[0].Status)
 	}
 }
+
+// TestHTTPConnectorStatesTheResponseCap covers docs/mcp-remote-and-oauth.md §3:
+// a body cut at max_response_bytes cannot be decoded, so the tool result the
+// model receives says the cap was hit instead of failing with a bare decode
+// error. A result under the cap carries no such line.
+func TestHTTPConnectorStatesTheResponseCap(t *testing.T) {
+	f := scanServer()
+	f.AddTool("big", "A tool that answers with a large result.", map[string]any{"type": "object", "properties": map[string]any{}})
+	f.SetHandler(func(_ context.Context, tool string, _ map[string]any) (string, error) {
+		if tool == "big" {
+			return strings.Repeat("x", 200_000), nil
+		}
+		return "small result", nil
+	})
+	httpServer := httptest.NewServer(f.Handler())
+	defer httpServer.Close()
+
+	srv := remoteServer(httpServer.URL)
+	// Large enough for the handshake, small enough that a 200 KB tool result
+	// cannot pass.
+	srv.MaxResponseBytes = 8192
+
+	m := mcpclient.New()
+	m.Start(context.Background(), []mcpclient.Server{srv})
+	defer func() { _ = m.Close() }()
+	if statuses := m.Statuses(); statuses[0].Status != mcpclient.StatusReady {
+		t.Fatalf("status = %q, want the server ready under the cap", statuses[0].Status)
+	}
+
+	// A result under the cap carries no truncation line.
+	text, err := m.Call(context.Background(), "vendor", "version", nil)
+	if err != nil {
+		t.Fatalf("Call(small) = %v", err)
+	}
+	if strings.Contains(text, "truncated") {
+		t.Errorf("result = %q, want no truncation line on a result under the cap", text)
+	}
+
+	// The cut is stated, not left as a bare decode error.
+	_, err = m.Call(context.Background(), "vendor", "big", nil)
+	if err == nil {
+		t.Fatal("Call(oversized) = nil error, want the cut stated")
+	}
+	got := err.Error()
+	for _, want := range []string{"mcp__vendor__big", "max_response_bytes", "8192"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("error = %q, want it to contain %q", got, want)
+		}
+	}
+}

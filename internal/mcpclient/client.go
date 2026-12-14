@@ -184,6 +184,13 @@ type Manager struct {
 	// httpAuth answers an authorization question after a discovery call
 	// failed. It is nil when the HTTP connector was substituted or never used.
 	httpAuth interface{ AuthError(string) error }
+	// httpCap reports whether the remote connector's response cap cut a body,
+	// so a truncated result can say so (§3). It is nil in the same cases as
+	// httpAuth.
+	httpCap interface {
+		Truncation(server string) (limit int, cut bool)
+		ResetTruncation(server string)
+	}
 }
 
 // Option configures a Manager.
@@ -216,8 +223,10 @@ func WithHTTPConnector(c Connector) Option {
 		if c != nil {
 			m.httpConnector = c
 			// A substituted connector has its own failure semantics: the
-			// manager no longer asks the shipped one for an auth verdict.
+			// manager no longer asks the shipped one for an auth verdict or a
+			// truncation.
 			m.httpAuth = nil
+			m.httpCap = nil
 		}
 	}
 }
@@ -234,6 +243,7 @@ func New(opts ...Option) *Manager {
 		emit:          func(Event) {},
 		httpConnector: httpConnector.Connect,
 		httpAuth:      httpConnector,
+		httpCap:       httpConnector,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -547,12 +557,20 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 	if args == nil {
 		args = map[string]any{}
 	}
+	if m.httpCap != nil {
+		m.httpCap.ResetTruncation(server)
+	}
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 	if err != nil {
 		if errors.Is(err, mcp.ErrConnectionClosed) {
 			m.fail(server, fmt.Sprintf("the server disconnected during %s", tool))
 			return "", fmt.Errorf("mcp server %q is no longer connected (it crashed or disconnected); its tools are unavailable", server)
+		}
+		// A body cut at max_response_bytes cannot be decoded, so there is no
+		// partial result: the cut itself is what the model is told (§3).
+		if limit, cut := m.truncation(server); cut {
+			return "", fmt.Errorf("mcp tool %s was cut off: the response exceeded max_response_bytes (%d bytes), so it could not be read; ask the server for a smaller result", NamespacedName(server, tool), limit)
 		}
 		return "", fmt.Errorf("mcp tool %s failed: %w", NamespacedName(server, tool), err)
 	}
@@ -561,7 +579,20 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 	if res.IsError {
 		return "", fmt.Errorf("mcp tool %s reported an error: %s", NamespacedName(server, tool), text)
 	}
+	// A result that survived the cap is still marked, so the model knows the
+	// server's answer was bounded either way.
+	if limit, cut := m.truncation(server); cut {
+		text += fmt.Sprintf("\n[%s: response truncated at max_response_bytes (%d bytes)]", NamespacedName(server, tool), limit)
+	}
 	return text, nil
+}
+
+// truncation reports whether the remote response cap cut this call's body.
+func (m *Manager) truncation(server string) (int, bool) {
+	if m.httpCap == nil {
+		return 0, false
+	}
+	return m.httpCap.Truncation(server)
 }
 
 // renderResult flattens a tool result's content into text. Text content is
