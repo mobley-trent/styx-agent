@@ -860,7 +860,8 @@ func (l *Loop) admit(ctx context.Context, repairer *repair.Repairer, call model.
 	// session cache will answer is noted as one: the decision is unchanged and
 	// nothing leaves the machine, and the record on its own shows both
 	// (docs/web-search-and-osint.md §9). A denied call is never probed: it will
-	// not run, so it answers nothing.
+	// not run, so it answers nothing. Two identical calls admitted before
+	// either runs both miss here, and the doc states that limit (§9).
 	var cacheHit bool
 	if auditVerdict != audit.VerdictDeny && auditVerdict != audit.VerdictHardDeny {
 		cacheHit = tool.CacheHit != nil && tool.CacheHit(params)

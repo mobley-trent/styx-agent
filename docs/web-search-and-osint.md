@@ -236,6 +236,15 @@ and several subagents asking it in the same fan-out. The repeat is not silent: i
 states the hit (§5), and its audit entry carries `cache_hit` (§4), so an operator sees the saving
 without reading the provider's bill.
 
+**One limit, stated rather than implied.** The audit note is taken when the call is admitted,
+because the record is written before execution (spec §5.3). Two identical calls admitted in the
+same fan-out, before either has run, are both admitted as misses: those two lines can lack
+`cache_hit` even though only one request was sent. The envelopes stay right — the call that joined
+still says it sent nothing — and any later repeat is noted. Making the record exact would mean
+reserving the cache at admission and releasing it on every path that does not execute; a missed
+release would leave every later caller waiting on a request nobody sends, which is worse than a
+missing note.
+
 ## 10. Subagents
 
 `web_search` joins **`recon`** (passive collection is its stated role) and **`webapp`** (advisory
