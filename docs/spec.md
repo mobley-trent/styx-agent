@@ -615,7 +615,9 @@ engagement state changes mid-session, so they cannot be part of that byte-stable
   per decision: timestamp, mode, tool name, **full verbatim params**, verdict
   (allow / prompt / allow-once / allow-session / deny / hard-deny), reason (in-scope match,
   ROE flag, rule-table entry), subagent attribution, isolation state, and a `cache_hit` note on a
-  call the session cache answered instead of the outside world.
+  call the session cache answered instead of the outside world. The note is taken at admission, so
+  two identical calls admitted before either runs can both lack it
+  ([`docs/web-search-and-osint.md`](web-search-and-osint.md) §9).
 - The audit file is the forensic record of what the agent attempted; local and
   operator-owned. Secrets and real engagement targets never leave the operator's machine
   except into the audit file itself.
