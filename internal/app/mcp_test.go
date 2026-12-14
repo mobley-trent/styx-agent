@@ -469,8 +469,8 @@ func TestMCPRemoteAuthRequiredIsVisibleAndNonFatal(t *testing.T) {
 	if status != string(mcpclient.StatusAuthRequired) {
 		t.Fatalf("vendor status = %q, want auth_required", status)
 	}
-	if !strings.Contains(detail, "styx mcp auth vendor") {
-		t.Errorf("detail = %q, want the authorization command", detail)
+	if !strings.Contains(detail, "needs authorization") || !strings.Contains(detail, "cannot authorize it yet") {
+		t.Errorf("detail = %q, want it to say the server needs authorization styx cannot obtain", detail)
 	}
 
 	// The lifecycle event is persisted for the stream and the session record.

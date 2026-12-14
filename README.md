@@ -136,9 +136,9 @@ means the server answered HTTP 401 or 403. styx does not start an authorization
 flow by itself: the state stays until a grant exists, and a call to that server
 returns a tool error with the same reason. `auth_failed` means styx could not
 assemble the credential, usually a `token_env` that names an unset variable.
-Neither state stops the session. The authorization command and the `/mcp` view
-land with the OAuth work; until then a remote server that needs a grant stays
-`auth_required`.
+Neither state stops the session. styx cannot authorize a server today: the
+authorization command and the `/mcp` view land with the OAuth work, and until
+then a remote server that needs a grant stays `auth_required`.
 
 A response larger than `max_response_bytes` cannot be read, so the tool result
 names the server, the key, the limit it hit, and the fix, instead of failing with

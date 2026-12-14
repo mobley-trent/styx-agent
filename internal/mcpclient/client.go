@@ -451,10 +451,10 @@ func (m *Manager) watch(server string, session *mcp.ClientSession) {
 	m.fail(server, detail)
 }
 
-// authRequired records a server a human must authorize, naming the command that
-// does it (§5, §9).
+// authRequired records a server that needs a grant styx cannot obtain yet
+// (§5, §9).
 func (m *Manager) authRequired(server, stage string, err error) {
-	m.setTerminal(server, StatusAuthRequired, fmt.Sprintf("%s: %v; authorize it with `styx mcp auth %s`", stage, err, server))
+	m.setTerminal(server, StatusAuthRequired, fmt.Sprintf("%s: %v; the server needs authorization and styx cannot authorize it yet", stage, err))
 }
 
 // fail records a server as failed and reports it once.
@@ -547,7 +547,7 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 		// An authorization state is actionable, not retryable: the fix is the
 		// operator's command, so nothing reconnects on its behalf (§5, §9).
 		if st.Status == StatusAuthRequired {
-			return "", fmt.Errorf("mcp server %q is not authorized: the operator must authorize it with `styx mcp auth %s`", server, server)
+			return "", fmt.Errorf("mcp server %q needs authorization and styx cannot authorize it yet; its tools are unavailable", server)
 		}
 		if st.Status == StatusAuthFailed {
 			return "", fmt.Errorf("mcp server %q could not be authorized: %s", server, st.Detail)

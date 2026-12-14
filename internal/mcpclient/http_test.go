@@ -106,8 +106,15 @@ func TestHTTPConnectorUnauthorizedAtConnectIsAuthRequired(t *testing.T) {
 	if len(statuses) != 1 || statuses[0].Status != mcpclient.StatusAuthRequired {
 		t.Fatalf("statuses = %+v, want auth_required", statuses)
 	}
-	if !strings.Contains(statuses[0].Detail, "styx mcp auth vendor") {
-		t.Errorf("detail = %q, want the command that fixes it", statuses[0].Detail)
+	// The detail says what is missing, and does not name a command this build
+	// does not have.
+	for _, want := range []string{"needs authorization", "cannot authorize it yet"} {
+		if !strings.Contains(statuses[0].Detail, want) {
+			t.Errorf("detail = %q, want it to contain %q", statuses[0].Detail, want)
+		}
+	}
+	if strings.Contains(statuses[0].Detail, "styx mcp auth") {
+		t.Errorf("detail = %q, want no command this build does not have", statuses[0].Detail)
 	}
 	if len(m.Tools()) != 0 {
 		t.Errorf("tools = %d, want none from an un-authorized server", len(m.Tools()))
