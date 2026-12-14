@@ -102,6 +102,11 @@ func TestEngineEngagementScopeSemantics(t *testing.T) {
 			want: VerdictPrompt, wantRsn: ReasonRuleMatch,
 		},
 		{
+			name: "engagement remote MCP tool with no declared destination still prompts",
+			mode: ModeEngagement, scope: scope, call: Call{Tool: "mcp__vendor__search"},
+			want: VerdictPrompt, wantRsn: ReasonDefaultTable,
+		},
+		{
 			name: "engagement mode flag alone widens nothing (no targets)",
 			mode: ModeEngagement, scope: scope, call: Call{Tool: "write_file"},
 			want: VerdictPrompt, wantRsn: ReasonRuleMatch,

@@ -1008,12 +1008,22 @@ func (h *Harness) ensureMCP() *mcpclient.Manager {
 	configured := make([]mcpclient.Server, 0, len(servers))
 	for _, s := range servers {
 		configured = append(configured, mcpclient.Server{
-			Name:    s.Name,
-			Command: s.Command,
-			Args:    s.Args,
-			Env:     s.Env,
+			Name:             s.Name,
+			Command:          s.Command,
+			Args:             s.Args,
+			Env:              s.Env,
+			URL:              s.URL,
+			TokenEnv:         s.TokenEnv,
+			Timeout:          s.Timeout,
+			ConnectTimeout:   s.ConnectTimeout,
+			MaxResponseBytes: s.MaxResponseBytes,
+			MaxRetries:       s.MaxRetries,
 		})
 	}
+	// A remote server that answers 401 is `auth_required` and the session
+	// proceeds (docs/mcp-remote-and-oauth.md §5). Nothing here starts an
+	// authorization flow, so `-n` needs no branch: a headless run reports the
+	// state through the same lifecycle events and tool errors (§8, ADR-0020).
 	// The servers are launched against a process-lifetime context, not the
 	// build call's: a server session outlives any single request, and its
 	// lifetime is bounded by Manager.Close at session end.

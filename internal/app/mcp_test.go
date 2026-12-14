@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -430,5 +432,143 @@ func TestMCPDisabledServerIsNotLaunched(t *testing.T) {
 
 	if len(h.MCPServers()) != 0 {
 		t.Errorf("MCPServers() = %+v, want none for a disabled server", h.MCPServers())
+	}
+}
+
+// TestMCPRemoteAuthRequiredIsVisibleAndNonFatal covers
+// docs/mcp-remote-and-oauth.md §5: a remote server that answers 401 comes up
+// auth_required, the session proceeds, and nothing opens a browser on the
+// operator's behalf.
+func TestMCPRemoteAuthRequiredIsVisibleAndNonFatal(t *testing.T) {
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer authServer.Close()
+
+	dir := t.TempDir()
+	// Plain http is accepted on a loopback host (§2), which is what httptest
+	// listens on.
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: vendor\n      url: "+authServer.URL+"\n")
+
+	fake := fakemodel.New(fakemodel.WithTurns(fakemodel.Text("no tools needed")))
+
+	opts := buildOptions(t, dir, fake)
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v, want the session to start without authorization", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	var status, detail string
+	for _, s := range h.MCPServers() {
+		if s.Name == "vendor" {
+			status, detail = string(s.Status), s.Detail
+		}
+	}
+	if status != string(mcpclient.StatusAuthRequired) {
+		t.Fatalf("vendor status = %q, want auth_required", status)
+	}
+	if !strings.Contains(detail, "styx mcp auth vendor") {
+		t.Errorf("detail = %q, want the authorization command", detail)
+	}
+
+	// The lifecycle event is persisted for the stream and the session record.
+	events, err := h.sessions.Replay(dir, h.SessionID())
+	if err != nil {
+		t.Fatalf("Replay() = %v", err)
+	}
+	var reported bool
+	for _, ev := range events {
+		if ev.Kind == sessions.KindMCP && ev.Server == "vendor" && ev.Status == string(mcpclient.StatusAuthRequired) {
+			reported = true
+		}
+	}
+	if !reported {
+		t.Error("no auth_required MCP lifecycle event was persisted")
+	}
+
+	// The session still works.
+	if err := h.Submit(context.Background(), "hello"); err != nil {
+		t.Fatalf("Submit() = %v, want the turn to complete", err)
+	}
+}
+
+// TestMCPHeadlessReportsAuthRequiredWithoutAuthorizing covers §8: no flow runs
+// under -n, the server reports auth_required, and the run proceeds with no new
+// exit code.
+func TestMCPHeadlessReportsAuthRequiredWithoutAuthorizing(t *testing.T) {
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer authServer.Close()
+
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: vendor\n      url: "+authServer.URL+"\n")
+
+	fake := fakemodel.New(fakemodel.WithTurns(fakemodel.Text("done")))
+	var out, errOut strings.Builder
+	opts := headlessOptions(t, dir, fake, "scan nothing", &out, &errOut)
+
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v, want a non-interactive run to start", err)
+	}
+	var status string
+	for _, s := range h.MCPServers() {
+		if s.Name == "vendor" {
+			status = string(s.Status)
+		}
+	}
+	_ = h.Close()
+	if status != string(mcpclient.StatusAuthRequired) {
+		t.Fatalf("vendor status = %q, want auth_required under -n", status)
+	}
+
+	// The run proceeds: an un-authorized server is an unavailable tool, not a
+	// refused session.
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() = %v, want the run to proceed", err)
+	}
+	if strings.Contains(errOut.String(), "authorize") {
+		t.Errorf("stderr = %q, want no authorization prompt under -n", errOut.String())
+	}
+}
+
+// TestMCPHeadlessDeniesTheDefaultVerdict pins the unchanged gate: with no
+// overlay rule, an mcp__* call is denied in a headless run and never reaches
+// the server (§10, ADR-0019).
+func TestMCPHeadlessDeniesTheDefaultVerdict(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: nmap\n      command: nmap-mcp\n")
+
+	server := fakeserver.New("nmap")
+	server.AddTool("scan", "Run an nmap scan against a target.", nmapSchema)
+	var sawCall bool
+	server.SetHandler(func(_ context.Context, _ string, _ map[string]any) (string, error) {
+		sawCall = true
+		return "should not run", nil
+	})
+
+	fake := fakemodel.New(fakemodel.WithTurns(
+		fakemodel.ToolCalls(fakemodel.Call("m1", "mcp__nmap__scan", `{"target":"10.0.0.5"}`)),
+		fakemodel.Text("the call was denied"),
+	))
+	var out, errOut strings.Builder
+	opts := headlessOptions(t, dir, fake, "scan 10.0.0.5", &out, &errOut)
+	opts.MCPConnector = server.Connector()
+
+	err := Run(context.Background(), opts)
+	var notClean *NotClean
+	if !errors.As(err, &notClean) {
+		t.Fatalf("Run() = %v, want the denied prompt reported", err)
+	}
+	if notClean.Denied != 1 {
+		t.Errorf("denied = %d, want 1", notClean.Denied)
+	}
+	if sawCall {
+		t.Error("an mcp__* call reached the server without an allow rule")
 	}
 }

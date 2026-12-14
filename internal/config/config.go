@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -130,26 +132,54 @@ type MCP struct {
 	Servers []MCPServer
 }
 
-// MCPServer is one configured MCP server (§5.5). It is launched by the
-// harness over stdio: the harness is the client, the command is the server.
+// MCPServer is one configured MCP server (§5.5,
+// docs/mcp-remote-and-oauth.md §2). The harness is the client: over stdio the
+// command is the server, over HTTP the url is. The transport is explicit here,
+// resolved from the declared keys when the operator left it out.
 type MCPServer struct {
 	// Name identifies the server. It namespaces the server's tools
 	// (mcp__<name>__<tool>) and keys the policy rule table.
 	Name string
-	// Command is the executable to launch.
+	// Transport is TransportStdio or TransportHTTP.
+	Transport string
+	// Command is the executable to launch (stdio only).
 	Command string
-	// Args are the command's arguments.
+	// Args are the command's arguments (stdio only).
 	Args []string
-	// Env is extra environment entries (KEY=VALUE) for the launched process.
-	// Secrets belong here only as references the operator accepts entering a
-	// project config; styx itself never reads credentials from config.
+	// Env is extra environment entries (KEY=VALUE) for the launched process
+	// (stdio only). Secrets belong here only as references the operator
+	// accepts entering a project config; styx itself never reads credentials
+	// from config.
 	Env []string
+	// URL is the remote endpoint (http only). It must be https, or http on a
+	// loopback host.
+	URL string
+	// Auth is the remote credential mode: AuthOAuth, AuthBearer, or AuthNone
+	// (http only).
+	Auth string
+	// TokenEnv names the environment variable holding a bearer token. It is
+	// the variable's name, never a value, and it is read at connect time.
+	TokenEnv string
+	// ClientID is a preregistered OAuth client id (http + AuthOAuth only).
+	ClientID string
+	// Timeout is one request's budget, discovery calls included (http only).
+	Timeout time.Duration
+	// ConnectTimeout bounds TCP, TLS, and initialize (http only).
+	ConnectTimeout time.Duration
+	// MaxResponseBytes caps one response body or SSE event (http only).
+	MaxResponseBytes int
+	// MaxRetries is the transport's retry count for a failed request (http
+	// only).
+	MaxRetries int
 	// Disabled leaves the server configured but unlaunched. It is how an
 	// operator parks a server without deleting its block.
 	Disabled bool
 }
 
-// Enabled returns the servers that should be launched, in declaration order.
+// IsHTTP reports whether the server is reached over streamable HTTP.
+func (s MCPServer) IsHTTP() bool { return s.Transport == TransportHTTP }
+
+// Enabled returns the servers that should be connected, in declaration order.
 func (m MCP) Enabled() []MCPServer {
 	out := make([]MCPServer, 0, len(m.Servers))
 	for _, s := range m.Servers {
@@ -159,6 +189,37 @@ func (m MCP) Enabled() []MCPServer {
 	}
 	return out
 }
+
+// MCP transport and auth values (docs/mcp-remote-and-oauth.md §2). A server's
+// transport is inferred from the keys it declares when it is not set
+// explicitly, and no other transport or auth value is accepted.
+const (
+	// TransportStdio launches the entry's command as a subprocess.
+	TransportStdio = "stdio"
+	// TransportHTTP reaches the entry's url over streamable HTTP.
+	TransportHTTP = "http"
+
+	// AuthOAuth is the default remote auth: an operator-driven OAuth flow.
+	AuthOAuth = "oauth"
+	// AuthBearer sends a static token read from TokenEnv.
+	AuthBearer = "bearer"
+	// AuthNone reaches an open server with no credential.
+	AuthNone = "none"
+)
+
+// MCP limits (docs/mcp-remote-and-oauth.md §2, §3). Each has a default because
+// an unbounded remote server could hang the harness or flood the context window.
+const (
+	// DefaultMCPServerTimeout is one request's budget, discovery included.
+	DefaultMCPServerTimeout = 30 * time.Second
+	// DefaultMCPConnectTimeout bounds dialing, TLS, and initialize.
+	DefaultMCPConnectTimeout = 10 * time.Second
+	// DefaultMCPMaxResponseBytes caps one response body or SSE event (1 MiB).
+	DefaultMCPMaxResponseBytes = 1 << 20
+	// DefaultMCPMaxRetries is the SDK's retry count, below its own default of 5
+	// so a dead endpoint fails visibly fast.
+	DefaultMCPMaxRetries = 3
+)
 
 // Defaults returns the built-in configuration: the pinned DeepSeek models of
 // §3.1 with their published peak pricing (docs/research/2026-09-28-deepseek-api.md),
@@ -230,7 +291,9 @@ func Load(globalPath, projectPath string) (*Config, error) {
 		if doc == nil {
 			continue
 		}
-		cfg.apply(doc)
+		if err := cfg.apply(doc); err != nil {
+			return nil, fmt.Errorf("config: %s config %s: %w", path.role, path.path, err)
+		}
 	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -275,13 +338,23 @@ type mcpDoc struct {
 	Servers []mcpServerDoc `yaml:"servers"`
 }
 
-// mcpServerDoc is one configured MCP server.
+// mcpServerDoc is one configured MCP server. Durations are strings so the
+// operator writes "30s"; a value that is not a duration is a config error.
 type mcpServerDoc struct {
-	Name     *string  `yaml:"name"`
-	Command  *string  `yaml:"command"`
-	Args     []string `yaml:"args"`
-	Env      []string `yaml:"env"`
-	Disabled *bool    `yaml:"disabled"`
+	Name             *string  `yaml:"name"`
+	Transport        *string  `yaml:"transport"`
+	Command          *string  `yaml:"command"`
+	Args             []string `yaml:"args"`
+	Env              []string `yaml:"env"`
+	URL              *string  `yaml:"url"`
+	Auth             *string  `yaml:"auth"`
+	TokenEnv         *string  `yaml:"token_env"`
+	ClientID         *string  `yaml:"client_id"`
+	Timeout          *string  `yaml:"timeout"`
+	ConnectTimeout   *string  `yaml:"connect_timeout"`
+	MaxResponseBytes *int     `yaml:"max_response_bytes"`
+	MaxRetries       *int     `yaml:"max_retries"`
+	Disabled         *bool    `yaml:"disabled"`
 }
 
 // containerDoc is the partial container block (§5.2).
@@ -310,8 +383,10 @@ type ruleDoc struct {
 	Action string `yaml:"action"`
 }
 
-// apply overlays one file's declared values onto the config.
-func (c *Config) apply(doc *fileDoc) {
+// apply overlays one file's declared values onto the config. A declared value
+// that cannot be read (a malformed duration) is an error: half-applying it
+// would silently ignore what the operator wrote.
+func (c *Config) apply(doc *fileDoc) error {
 	if doc.Models != nil {
 		c.Models = append([]Model(nil), doc.Models...)
 	}
@@ -357,23 +432,96 @@ func (c *Config) apply(doc *fileDoc) {
 		// Servers replace wholesale, like the permission overlay: the
 		// project's MCP block is a complete declaration, not an append.
 		c.MCP.Servers = make([]MCPServer, 0, len(doc.MCP.Servers))
-		for _, s := range doc.MCP.Servers {
-			server := MCPServer{
-				Args: append([]string(nil), s.Args...),
-				Env:  append([]string(nil), s.Env...),
-			}
-			if s.Name != nil {
-				server.Name = *s.Name
-			}
-			if s.Command != nil {
-				server.Command = *s.Command
-			}
-			if s.Disabled != nil {
-				server.Disabled = *s.Disabled
+		for i, s := range doc.MCP.Servers {
+			server, err := mcpServerFromDoc(s)
+			if err != nil {
+				return fmt.Errorf("config: mcp.servers[%d]: %w", i, err)
 			}
 			c.MCP.Servers = append(c.MCP.Servers, server)
 		}
 	}
+	return nil
+}
+
+// mcpServerFromDoc reads one declared server and resolves the values inference
+// supplies: the transport from the keys present, the remote auth default, and
+// the limits of §2.
+func mcpServerFromDoc(s mcpServerDoc) (MCPServer, error) {
+	server := MCPServer{
+		Args:             append([]string(nil), s.Args...),
+		Env:              append([]string(nil), s.Env...),
+		Timeout:          DefaultMCPServerTimeout,
+		ConnectTimeout:   DefaultMCPConnectTimeout,
+		MaxResponseBytes: DefaultMCPMaxResponseBytes,
+		MaxRetries:       DefaultMCPMaxRetries,
+	}
+	if s.Name != nil {
+		server.Name = *s.Name
+	}
+	if s.Transport != nil {
+		server.Transport = strings.TrimSpace(*s.Transport)
+	}
+	if s.Command != nil {
+		server.Command = *s.Command
+	}
+	if s.URL != nil {
+		server.URL = strings.TrimSpace(*s.URL)
+	}
+	if s.Auth != nil {
+		server.Auth = strings.TrimSpace(*s.Auth)
+	}
+	if s.TokenEnv != nil {
+		server.TokenEnv = strings.TrimSpace(*s.TokenEnv)
+	}
+	if s.ClientID != nil {
+		server.ClientID = strings.TrimSpace(*s.ClientID)
+	}
+	if s.Disabled != nil {
+		server.Disabled = *s.Disabled
+	}
+	if s.Timeout != nil {
+		d, err := parseMCPDuration("timeout", *s.Timeout)
+		if err != nil {
+			return MCPServer{}, err
+		}
+		server.Timeout = d
+	}
+	if s.ConnectTimeout != nil {
+		d, err := parseMCPDuration("connect_timeout", *s.ConnectTimeout)
+		if err != nil {
+			return MCPServer{}, err
+		}
+		server.ConnectTimeout = d
+	}
+	if s.MaxResponseBytes != nil {
+		server.MaxResponseBytes = *s.MaxResponseBytes
+	}
+	if s.MaxRetries != nil {
+		server.MaxRetries = *s.MaxRetries
+	}
+	// The transport is inferred only when the entry does not name one, and
+	// only from a key that identifies a side: validate refuses the rest.
+	if server.Transport == "" {
+		switch {
+		case strings.TrimSpace(server.Command) != "":
+			server.Transport = TransportStdio
+		case server.URL != "":
+			server.Transport = TransportHTTP
+		}
+	}
+	if server.Transport == TransportHTTP && server.Auth == "" {
+		server.Auth = AuthOAuth
+	}
+	return server, nil
+}
+
+// parseMCPDuration reads one of the entry's duration keys.
+func parseMCPDuration(key, raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, fmt.Errorf("%s %q: want a duration such as 30s", key, raw)
+	}
+	return d, nil
 }
 
 // validate rejects a merged config the harness cannot run. It runs after the
@@ -431,31 +579,151 @@ func (c *Config) validate() error {
 }
 
 // validateMCP rejects an MCP block the harness cannot launch. A server with no
-// name or no command, a duplicate name, or an env entry that is not KEY=VALUE
-// is a config error, never silently ignored: a server that quietly failed to
-// launch would look like the model simply had no such tool.
+// name, a duplicate name, or an env entry that is not KEY=VALUE is a config
+// error, never silently ignored: a server that quietly failed to launch would
+// look like the model simply had no such tool. The remote rules of
+// docs/mcp-remote-and-oauth.md §2 follow the same rule — a key that cannot
+// take effect is refused rather than half-working.
 func (c *Config) validateMCP() error {
 	seen := make(map[string]bool, len(c.MCP.Servers))
 	for i, s := range c.MCP.Servers {
 		name := strings.TrimSpace(s.Name)
+		where := fmt.Sprintf("config: mcp.servers[%d]", i)
+		if name != "" {
+			where = fmt.Sprintf("config: mcp.servers[%d] (%s)", i, name)
+		}
 		if name == "" {
-			return fmt.Errorf("config: mcp.servers[%d]: name is required", i)
+			return fmt.Errorf("%s: name is required", where)
 		}
 		if seen[name] {
 			return fmt.Errorf("config: mcp.servers: duplicate server name %q", name)
 		}
 		seen[name] = true
-		if strings.TrimSpace(s.Command) == "" {
-			return fmt.Errorf("config: mcp.servers[%d] (%s): command is required", i, name)
-		}
-		for j, entry := range s.Env {
-			key, _, ok := strings.Cut(entry, "=")
-			if !ok || strings.TrimSpace(key) == "" {
-				return fmt.Errorf("config: mcp.servers[%d] (%s): env[%d] %q: want KEY=VALUE", i, name, j, entry)
+
+		switch s.Transport {
+		case "":
+			return fmt.Errorf("%s: one of command or url is required", where)
+		case TransportStdio:
+			if err := validateStdioServer(where, s); err != nil {
+				return err
 			}
+		case TransportHTTP:
+			if err := validateHTTPServer(where, s); err != nil {
+				return err
+			}
+		case "sse":
+			return fmt.Errorf("%s: transport %q is not supported: SSE is deprecated in favour of streamable HTTP, use transport: %q", where, s.Transport, TransportHTTP)
+		default:
+			return fmt.Errorf("%s: transport %q: want %q or %q", where, s.Transport, TransportStdio, TransportHTTP)
 		}
 	}
 	return nil
+}
+
+// validateStdioServer rejects an entry whose stdio keys disagree with each
+// other, and any key that only describes a remote server.
+func validateStdioServer(where string, s MCPServer) error {
+	if s.URL != "" {
+		return fmt.Errorf("%s: command and url are mutually exclusive", where)
+	}
+	if strings.TrimSpace(s.Command) == "" {
+		return fmt.Errorf("%s: command is required for transport %q", where, TransportStdio)
+	}
+	if s.Auth != "" {
+		return fmt.Errorf("%s: auth applies only to transport %q", where, TransportHTTP)
+	}
+	if s.TokenEnv != "" {
+		return fmt.Errorf("%s: token_env applies only to transport %q", where, TransportHTTP)
+	}
+	if s.ClientID != "" {
+		return fmt.Errorf("%s: client_id applies only to transport %q", where, TransportHTTP)
+	}
+	for j, entry := range s.Env {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || strings.TrimSpace(key) == "" {
+			return fmt.Errorf("%s: env[%d] %q: want KEY=VALUE", where, j, entry)
+		}
+	}
+	return nil
+}
+
+// validateHTTPServer rejects an entry whose remote keys disagree with each
+// other, and any key that carries a stdio shape into a remote server.
+func validateHTTPServer(where string, s MCPServer) error {
+	if s.Command != "" {
+		return fmt.Errorf("%s: command and url are mutually exclusive", where)
+	}
+	if s.URL == "" {
+		return fmt.Errorf("%s: url is required for transport %q", where, TransportHTTP)
+	}
+	if err := validateMCPURL(s.URL); err != nil {
+		return fmt.Errorf("%s: %w", where, err)
+	}
+	if len(s.Args) > 0 {
+		return fmt.Errorf("%s: args applies only to a stdio server", where)
+	}
+	if len(s.Env) > 0 {
+		return fmt.Errorf("%s: env applies only to a stdio server; name a token variable with token_env instead", where)
+	}
+	switch s.Auth {
+	case AuthOAuth, AuthBearer, AuthNone:
+	default:
+		return fmt.Errorf("%s: auth %q: want %q, %q, or %q", where, s.Auth, AuthOAuth, AuthBearer, AuthNone)
+	}
+	if s.Auth == AuthBearer {
+		if s.TokenEnv == "" {
+			return fmt.Errorf("%s: token_env is required with auth: %q", where, AuthBearer)
+		}
+	} else if s.TokenEnv != "" {
+		return fmt.Errorf("%s: token_env is only used with auth: %q", where, AuthBearer)
+	}
+	if s.ClientID != "" && s.Auth != AuthOAuth {
+		return fmt.Errorf("%s: client_id applies only to auth: %q", where, AuthOAuth)
+	}
+	if s.Timeout <= 0 {
+		return fmt.Errorf("%s: timeout %v: want a positive duration", where, s.Timeout)
+	}
+	if s.ConnectTimeout <= 0 {
+		return fmt.Errorf("%s: connect_timeout %v: want a positive duration", where, s.ConnectTimeout)
+	}
+	if s.MaxResponseBytes <= 0 {
+		return fmt.Errorf("%s: max_response_bytes %d: want a positive byte count", where, s.MaxResponseBytes)
+	}
+	if s.MaxRetries < 0 {
+		return fmt.Errorf("%s: max_retries %d: must not be negative", where, s.MaxRetries)
+	}
+	return nil
+}
+
+// validateMCPURL accepts an https endpoint, or http only on a loopback host: a
+// bearer token over cleartext is a credential leak the operator did not
+// authorize.
+func validateMCPURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("url %q is not an absolute URL", raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("url %q: plain http is accepted only for a loopback host (127.0.0.1, ::1, localhost); use https", raw)
+	default:
+		return fmt.Errorf("url %q: want an https URL", raw)
+	}
+}
+
+// isLoopbackHost reports whether a URL's host names the local machine.
+func isLoopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 // validateDestination rejects an egress entry the container layer cannot pin.

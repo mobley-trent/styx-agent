@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mobley-trent/styx-agent/internal/policy"
 )
@@ -234,6 +235,76 @@ mcp:
 	}
 }
 
+// TestMCPRemoteConfigLoads pins docs/mcp-remote-and-oauth.md §2: one list, two
+// transports, and the defaults the connector relies on.
+func TestMCPRemoteConfigLoads(t *testing.T) {
+	dir := t.TempDir()
+	path := writeConfig(t, dir, "config.yaml", `
+mcp:
+  servers:
+    - name: ghidra
+      command: ghidra-mcp
+    - name: vendor
+      url: https://mcp.vendor.example/mcp
+    - name: fleet
+      transport: http
+      url: https://mcp.fleet.example/mcp
+      auth: bearer
+      token_env: FLEET_MCP_TOKEN
+    - name: registrar-only
+      transport: http
+      url: https://mcp.registrar.example/mcp
+      auth: oauth
+      client_id: styx-public-client
+      timeout: 45s
+      connect_timeout: 15s
+      max_response_bytes: 2097152
+      max_retries: 3
+`)
+	cfg, err := Load(path, "")
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if len(cfg.MCP.Servers) != 4 {
+		t.Fatalf("servers = %d, want 4", len(cfg.MCP.Servers))
+	}
+
+	stdio := cfg.MCP.Servers[0]
+	if stdio.Transport != TransportStdio || stdio.IsHTTP() {
+		t.Errorf("server[0] transport = %q, want stdio inferred from command", stdio.Transport)
+	}
+
+	vendor := cfg.MCP.Servers[1]
+	if !vendor.IsHTTP() {
+		t.Errorf("server[1] transport = %q, want http inferred from url", vendor.Transport)
+	}
+	if vendor.Auth != AuthOAuth {
+		t.Errorf("server[1] auth = %q, want the oauth default", vendor.Auth)
+	}
+	if vendor.Timeout != DefaultMCPServerTimeout || vendor.ConnectTimeout != DefaultMCPConnectTimeout {
+		t.Errorf("server[1] timeouts = %v/%v, want the defaults", vendor.Timeout, vendor.ConnectTimeout)
+	}
+	if vendor.MaxResponseBytes != DefaultMCPMaxResponseBytes || vendor.MaxRetries != DefaultMCPMaxRetries {
+		t.Errorf("server[1] limits = %d/%d, want the defaults", vendor.MaxResponseBytes, vendor.MaxRetries)
+	}
+
+	fleet := cfg.MCP.Servers[2]
+	if fleet.Auth != AuthBearer || fleet.TokenEnv != "FLEET_MCP_TOKEN" {
+		t.Errorf("server[2] = %+v, want a bearer token read from token_env", fleet)
+	}
+
+	registrar := cfg.MCP.Servers[3]
+	if registrar.ClientID != "styx-public-client" {
+		t.Errorf("server[3] client_id = %q, want the declared id", registrar.ClientID)
+	}
+	if registrar.Timeout != 45*time.Second || registrar.ConnectTimeout != 15*time.Second {
+		t.Errorf("server[3] timeouts = %v/%v, want the declared values", registrar.Timeout, registrar.ConnectTimeout)
+	}
+	if registrar.MaxResponseBytes != 2097152 {
+		t.Errorf("server[3] max_response_bytes = %d, want the declared value", registrar.MaxResponseBytes)
+	}
+}
+
 func TestMCPConfigRejectsInvalid(t *testing.T) {
 	tests := []struct {
 		name string
@@ -243,6 +314,21 @@ func TestMCPConfigRejectsInvalid(t *testing.T) {
 		{name: "missing command", body: "mcp:\n  servers:\n    - name: nmap\n"},
 		{name: "duplicate name", body: "mcp:\n  servers:\n    - name: nmap\n      command: a\n    - name: nmap\n      command: b\n"},
 		{name: "bad env", body: "mcp:\n  servers:\n    - name: nmap\n      command: nmap-mcp\n      env: [\"NOT_A_PAIR\"]\n"},
+		{name: "command and url together", body: "mcp:\n  servers:\n    - name: both\n      command: a\n      url: https://mcp.example.com/mcp\n"},
+		{name: "command with transport http", body: "mcp:\n  servers:\n    - name: wrong\n      transport: http\n      command: a\n"},
+		{name: "url with transport stdio", body: "mcp:\n  servers:\n    - name: wrong\n      transport: stdio\n      url: https://mcp.example.com/mcp\n"},
+		{name: "sse by name", body: "mcp:\n  servers:\n    - name: old\n      transport: sse\n      url: https://mcp.example.com/mcp\n"},
+		{name: "plain http off loopback", body: "mcp:\n  servers:\n    - name: clear\n      url: http://mcp.example.com/mcp\n"},
+		{name: "url that is not absolute", body: "mcp:\n  servers:\n    - name: relative\n      url: mcp.example.com\n"},
+		{name: "args on an http entry", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      args: [\"--fast\"]\n"},
+		{name: "env on an http entry", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      env: [\"TOKEN=abc\"]\n"},
+		{name: "bearer without token_env", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      auth: bearer\n"},
+		{name: "token_env without bearer", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      auth: none\n      token_env: TOKEN\n"},
+		{name: "unknown auth", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      auth: basic\n"},
+		{name: "client_id without oauth", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      auth: none\n      client_id: client\n"},
+		{name: "auth on a stdio entry", body: "mcp:\n  servers:\n    - name: local\n      command: a\n      auth: oauth\n"},
+		{name: "malformed timeout", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      timeout: soon\n"},
+		{name: "negative retries", body: "mcp:\n  servers:\n    - name: remote\n      url: https://mcp.example.com/mcp\n      max_retries: -1\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

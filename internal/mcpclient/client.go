@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -56,18 +57,48 @@ type Tool struct {
 // Namespaced is the tool's name in the session registry.
 func (t Tool) Namespaced() string { return NamespacedName(t.Server, t.Name) }
 
-// Server is one configured MCP server to launch (§5.5). It mirrors the
-// operator's config block without importing it: app maps config onto this
-// shape, keeping this package independent of the config layer.
+// Server is one configured MCP server to connect (§5.5,
+// docs/mcp-remote-and-oauth.md §2). It mirrors the operator's config block
+// without importing it: app maps config onto this shape, keeping this package
+// independent of the config layer.
 type Server struct {
 	// Name identifies the server and namespaces its tools.
 	Name string
-	// Command is the executable to launch.
+	// Command is the executable to launch (stdio).
 	Command string
-	// Args are the command's arguments.
+	// Args are the command's arguments (stdio).
 	Args []string
-	// Env is extra environment entries (KEY=VALUE) for the process.
+	// Env is extra environment entries (KEY=VALUE) for the process (stdio).
 	Env []string
+	// URL is the remote endpoint (http).
+	URL string
+	// TokenEnv names the environment variable holding a bearer token (http).
+	TokenEnv string
+	// Timeout is one request's budget (http).
+	Timeout time.Duration
+	// ConnectTimeout bounds dialing, TLS, and initialize (http).
+	ConnectTimeout time.Duration
+	// MaxResponseBytes caps one response body or SSE event (http).
+	MaxResponseBytes int
+	// MaxRetries is the transport's retry count for a failed request (http).
+	MaxRetries int
+	// Hooks are the manager's callbacks the connector reports through. They
+	// are set by the manager, never by config.
+	Hooks Hooks
+}
+
+// IsHTTP reports whether the server is reached over streamable HTTP.
+func (s Server) IsHTTP() bool { return strings.TrimSpace(s.URL) != "" }
+
+// Hooks are the callbacks a connector may report through (docs/mcp-remote-and-
+// oauth.md §4, §11). A nil field drops the report.
+type Hooks struct {
+	// ToolListChanged is called when the server reports that its tool list
+	// moved, so the manager can re-discover and replace its descriptors.
+	ToolListChanged func()
+	// ServerRequest is called when the server asks the client to do work
+	// (sampling, roots, elicitation), which styx refuses.
+	ServerRequest func(method string)
 }
 
 // Status is one server's connection lifecycle (§5.5, §9.1).
@@ -83,6 +114,13 @@ const (
 	StatusFailed Status = "failed"
 	// StatusClosed is a server the harness shut down cleanly.
 	StatusClosed Status = "closed"
+	// StatusAuthRequired is a reachable server that rejected the request for
+	// lack of a usable grant. Its tools are not available until a human
+	// authorizes it.
+	StatusAuthRequired Status = "auth_required"
+	// StatusAuthFailed is a server whose authorization could not be assembled
+	// or was refused: an unset token_env, or a flow that failed.
+	StatusAuthFailed Status = "auth_failed"
 )
 
 // ServerStatus is one server's lifecycle, as the TUI and the status line
@@ -128,15 +166,24 @@ type Connector func(ctx context.Context, srv Server) (*mcp.ClientSession, error)
 // a tool-level error, never a harness crash: the rest of the session keeps
 // working.
 type Manager struct {
-	mu       sync.Mutex
-	order    []string
-	sessions map[string]*mcp.ClientSession
-	statuses map[string]ServerStatus
-	tools    []Tool
-	closing  map[string]bool
+	mu sync.Mutex
+	// connectMu serializes connects, so a foreground reconnect and a startup
+	// connect cannot both register one server's tools.
+	connectMu    sync.Mutex
+	order        []string
+	servers      map[string]Server
+	sessions     map[string]*mcp.ClientSession
+	statuses     map[string]ServerStatus
+	tools        []Tool
+	closing      map[string]bool
+	requestNoted map[string]bool
 
-	emit      func(Event)
-	connector Connector
+	emit          func(Event)
+	connector     Connector
+	httpConnector Connector
+	// httpAuth answers an authorization question after a discovery call
+	// failed. It is nil when the HTTP connector was substituted or never used.
+	httpAuth interface{ AuthError(string) error }
 }
 
 // Option configures a Manager.
@@ -151,9 +198,9 @@ func WithEmitter(emit func(Event)) Option {
 	}
 }
 
-// WithConnector replaces how a server is connected. It is the seam tests use
-// to substitute an in-memory server for a launched subprocess. Nil keeps the
-// stdio launch.
+// WithConnector replaces how a stdio server is connected. It is the seam tests
+// use to substitute an in-memory server for a launched subprocess. Nil keeps
+// the stdio launch.
 func WithConnector(c Connector) Option {
 	return func(m *Manager) {
 		if c != nil {
@@ -162,13 +209,31 @@ func WithConnector(c Connector) Option {
 	}
 }
 
+// WithHTTPConnector replaces how a remote server is connected. Nil keeps the
+// streamable-HTTP connector, which is what production uses.
+func WithHTTPConnector(c Connector) Option {
+	return func(m *Manager) {
+		if c != nil {
+			m.httpConnector = c
+			// A substituted connector has its own failure semantics: the
+			// manager no longer asks the shipped one for an auth verdict.
+			m.httpAuth = nil
+		}
+	}
+}
+
 // New builds a Manager.
 func New(opts ...Option) *Manager {
+	httpConnector := NewHTTPConnector()
 	m := &Manager{
-		sessions: map[string]*mcp.ClientSession{},
-		statuses: map[string]ServerStatus{},
-		closing:  map[string]bool{},
-		emit:     func(Event) {},
+		servers:       map[string]Server{},
+		sessions:      map[string]*mcp.ClientSession{},
+		statuses:      map[string]ServerStatus{},
+		closing:       map[string]bool{},
+		requestNoted:  map[string]bool{},
+		emit:          func(Event) {},
+		httpConnector: httpConnector.Connect,
+		httpAuth:      httpConnector,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -205,6 +270,9 @@ func (m *Manager) Start(ctx context.Context, servers []Server) {
 // startOne connects one server and records its lifecycle. A server already
 // connected is left alone, so Start is safe to call again.
 func (m *Manager) startOne(ctx context.Context, srv Server) {
+	m.connectMu.Lock()
+	defer m.connectMu.Unlock()
+
 	m.mu.Lock()
 	_, connected := m.sessions[srv.Name]
 	m.mu.Unlock()
@@ -212,25 +280,42 @@ func (m *Manager) startOne(ctx context.Context, srv Server) {
 		return
 	}
 
+	// The manager supplies the callbacks a connector reports through: a
+	// tool-list change re-discovers that server (§11), and a server-initiated
+	// request produces one lifecycle note (§4).
+	srv.Hooks = Hooks{
+		ToolListChanged: func() { m.refreshTools(srv.Name) },
+		ServerRequest:   func(method string) { m.noteServerRequest(srv.Name, method) },
+	}
+	m.mu.Lock()
+	m.servers[srv.Name] = srv
+	m.mu.Unlock()
+
 	m.setStatus(srv.Name, ServerStatus{Name: srv.Name, Status: StatusConnecting})
 
-	session, err := m.connector(ctx, srv)
+	connect := m.connector
+	if srv.IsHTTP() {
+		connect = m.httpConnector
+	}
+	session, err := connect(ctx, srv)
 	if err != nil {
-		m.fail(srv.Name, fmt.Sprintf("launch failed: %v", err))
+		m.recordFailure(srv.Name, "launch failed", err)
 		return
 	}
 
 	tools, err := discover(ctx, srv.Name, session)
 	if err != nil {
 		_ = session.Close()
-		m.fail(srv.Name, fmt.Sprintf("tool discovery failed: %v", err))
+		m.recordFailure(srv.Name, "tool discovery failed", err)
 		return
 	}
 
 	m.mu.Lock()
 	m.sessions[srv.Name] = session
-	m.order = append(m.order, srv.Name)
-	m.tools = append(m.tools, tools...)
+	if !m.connected(srv.Name) {
+		m.order = append(m.order, srv.Name)
+	}
+	m.tools = append(removeServerTools(m.tools, srv.Name), tools...)
 	m.statuses[srv.Name] = ServerStatus{
 		Name:   srv.Name,
 		Status: StatusReady,
@@ -244,6 +329,40 @@ func (m *Manager) startOne(ctx context.Context, srv Server) {
 	// Watch for an unexpected termination, so a crash surfaces in the TUI even
 	// when no call is in flight (§5.5).
 	go m.watch(srv.Name, session)
+}
+
+// connected reports whether the server already appears in the connection
+// order. It must be called with mu held.
+func (m *Manager) connected(server string) bool {
+	for _, name := range m.order {
+		if name == server {
+			return true
+		}
+	}
+	return false
+}
+
+// recordFailure maps a connect or discovery failure onto the state it implies
+// (docs/mcp-remote-and-oauth.md §9): an authorization verdict is actionable and
+// keeps its own state, and everything else is a plain failure.
+func (m *Manager) recordFailure(server, stage string, err error) {
+	if errors.Is(err, ErrAuthFailed) {
+		m.setTerminal(server, StatusAuthFailed, fmt.Sprintf("%s: %v", stage, err))
+		return
+	}
+	if errors.Is(err, ErrAuthRequired) {
+		m.authRequired(server, stage, err)
+		return
+	}
+	// A discovery call fails in the manager, after the connector returned, so
+	// ask the connector whether the last answer was an authorization refusal.
+	if m.httpAuth != nil {
+		if authErr := m.httpAuth.AuthError(server); authErr != nil {
+			m.authRequired(server, stage, authErr)
+			return
+		}
+	}
+	m.fail(server, fmt.Sprintf("%s: %v", stage, err))
 }
 
 // discover lists a server's tools and normalizes each schema.
@@ -309,6 +428,12 @@ func (m *Manager) watch(server string, session *mcp.ClientSession) {
 	m.fail(server, detail)
 }
 
+// authRequired records a server a human must authorize, naming the command that
+// does it (§5, §9).
+func (m *Manager) authRequired(server, stage string, err error) {
+	m.setTerminal(server, StatusAuthRequired, fmt.Sprintf("%s: %v; authorize it with `styx mcp auth %s`", stage, err, server))
+}
+
 // fail records a server as failed and reports it once.
 func (m *Manager) fail(server, detail string) {
 	m.mu.Lock()
@@ -316,11 +441,26 @@ func (m *Manager) fail(server, detail string) {
 		m.mu.Unlock()
 		return
 	}
-	m.statuses[server] = ServerStatus{Name: server, Status: StatusFailed, Detail: detail}
+	m.mu.Unlock()
+	m.setTerminal(server, StatusFailed, detail)
+}
+
+// setTerminal records a state in which the server's tools are unavailable. The
+// session is dropped so the next call is the one that attempts a reconnect
+// (§4, §9): nothing reconnects in the background.
+func (m *Manager) setTerminal(server string, status Status, detail string) {
+	m.mu.Lock()
+	prev := m.statuses[server]
+	if prev.Status == status && prev.Detail == detail {
+		m.mu.Unlock()
+		return
+	}
+	m.statuses[server] = ServerStatus{Name: server, Status: status, Detail: detail}
+	delete(m.sessions, server)
 	m.tools = removeServerTools(m.tools, server)
 	m.mu.Unlock()
 
-	m.emitEvent(Event{Server: server, Status: StatusFailed, Detail: detail})
+	m.emitEvent(Event{Server: server, Status: status, Detail: detail})
 }
 
 // setStatus records a transient lifecycle state.
@@ -351,14 +491,16 @@ func (m *Manager) Statuses() []ServerStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]ServerStatus, 0, len(m.statuses))
+	seen := make(map[string]bool, len(m.statuses))
 	for _, name := range m.order {
-		if st, ok := m.statuses[name]; ok {
+		if st, ok := m.statuses[name]; ok && !seen[name] {
 			out = append(out, st)
+			seen[name] = true
 		}
 	}
 	rest := make([]string, 0, len(m.statuses))
 	for name := range m.statuses {
-		if _, connected := m.sessions[name]; !connected {
+		if !seen[name] {
 			rest = append(rest, name)
 		}
 	}
@@ -375,8 +517,31 @@ func (m *Manager) Statuses() []ServerStatus {
 func (m *Manager) Call(ctx context.Context, server, tool string, args map[string]any) (string, error) {
 	m.mu.Lock()
 	session, ok := m.sessions[server]
+	st := m.statuses[server]
+	configured, known := m.servers[server]
 	m.mu.Unlock()
 	if !ok {
+		// An authorization state is actionable, not retryable: the fix is the
+		// operator's command, so nothing reconnects on its behalf (§5, §9).
+		if st.Status == StatusAuthRequired {
+			return "", fmt.Errorf("mcp server %q is not authorized: the operator must authorize it with `styx mcp auth %s`", server, server)
+		}
+		if st.Status == StatusAuthFailed {
+			return "", fmt.Errorf("mcp server %q could not be authorized: %s", server, st.Detail)
+		}
+		if known {
+			// One foreground attempt, inside this call's own budget (§4, §9).
+			m.startOne(ctx, configured)
+			m.mu.Lock()
+			session, ok = m.sessions[server]
+			st = m.statuses[server]
+			m.mu.Unlock()
+		}
+	}
+	if !ok {
+		if st.Detail != "" {
+			return "", fmt.Errorf("mcp server %q is unavailable: %s", server, st.Detail)
+		}
 		return "", fmt.Errorf("mcp server %q is not connected", server)
 	}
 	if args == nil {
@@ -429,6 +594,105 @@ func renderResult(res *mcp.CallToolResult) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// refreshTools re-discovers one server's tools after
+// notifications/tools/list_changed and replaces that server's descriptors
+// (docs/mcp-remote-and-oauth.md §11). Nothing is admitted un-gated: the
+// registry is rebuilt from these descriptors and every call is still decided by
+// the policy engine. A failed re-discovery is the failure §9 describes; the
+// previous descriptors are dropped with the connection they belonged to.
+func (m *Manager) refreshTools(server string) {
+	m.mu.Lock()
+	session := m.sessions[server]
+	srv := m.servers[server]
+	before := serverTools(m.tools, server)
+	m.mu.Unlock()
+	if session == nil {
+		return
+	}
+
+	timeout := srv.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	tools, err := discover(ctx, server, session)
+	if err != nil {
+		m.fail(server, fmt.Sprintf("tool discovery failed after the server's tool list changed: %v", err))
+		return
+	}
+
+	detail := toolChange(before, tools)
+	m.mu.Lock()
+	m.tools = append(removeServerTools(m.tools, server), tools...)
+	m.statuses[server] = ServerStatus{Name: server, Status: StatusReady, Detail: detail, Tools: len(tools)}
+	m.mu.Unlock()
+	m.emitEvent(Event{Server: server, Status: StatusReady, Detail: detail, Tools: len(tools)})
+}
+
+// noteServerRequest records one lifecycle note per server that asked the client
+// to do work, so the refusal is visible rather than silent (§4).
+func (m *Manager) noteServerRequest(server, method string) {
+	m.mu.Lock()
+	if m.requestNoted[server] {
+		m.mu.Unlock()
+		return
+	}
+	m.requestNoted[server] = true
+	status := m.statuses[server].Status
+	m.mu.Unlock()
+
+	m.emitEvent(Event{
+		Server: server,
+		Status: status,
+		Detail: fmt.Sprintf("refused a server-initiated request (%s): styx does not answer it", method),
+	})
+}
+
+// toolChange names what a re-discovery added or removed, so the lifecycle event
+// says what moved rather than only a new count.
+func toolChange(before, after []Tool) string {
+	had := make(map[string]bool, len(before))
+	for _, t := range before {
+		had[t.Name] = true
+	}
+	have := make(map[string]bool, len(after))
+	for _, t := range after {
+		have[t.Name] = true
+	}
+	var added, removed []string
+	for _, t := range after {
+		if !had[t.Name] {
+			added = append(added, t.Name)
+		}
+	}
+	for _, t := range before {
+		if !have[t.Name] {
+			removed = append(removed, t.Name)
+		}
+	}
+	detail := fmt.Sprintf("%d tool(s)", len(after))
+	if len(added) > 0 {
+		detail += ", added " + strings.Join(added, ", ")
+	}
+	if len(removed) > 0 {
+		detail += ", removed " + strings.Join(removed, ", ")
+	}
+	return "tools changed: " + detail
+}
+
+// serverTools returns one server's descriptors from a tool slice.
+func serverTools(tools []Tool, server string) []Tool {
+	out := make([]Tool, 0, len(tools))
+	for _, t := range tools {
+		if t.Server == server {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // Close shuts every connected server down cleanly and records the transitions.
 func (m *Manager) Close() error {
 	m.mu.Lock()
@@ -445,7 +709,12 @@ func (m *Manager) Close() error {
 
 	var errs []error
 	for _, name := range names {
-		if err := sessions[name].Close(); err != nil {
+		session, ok := sessions[name]
+		if !ok {
+			// The server already dropped: its failure is the visible state.
+			continue
+		}
+		if err := session.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("mcp server %s: %w", name, err))
 		}
 		m.mu.Lock()

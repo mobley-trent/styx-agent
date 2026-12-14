@@ -214,10 +214,11 @@ func TestManagerReportsDisconnect(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// The disconnect is visible, not a crash: a call now returns a tool-level
-	// error the model sees.
-	if _, err := m.Call(context.Background(), "nmap", "scan", map[string]any{"target": "10.0.0.5"}); err == nil {
-		t.Error("Call(after disconnect) = nil error, want a tool-level error")
+	// The disconnect is visible, not a crash: the next call is the one that
+	// retries, with a single foreground reconnect (docs/mcp-remote-and-oauth.md
+	// §9: nothing reconnects in the background).
+	if _, err := m.Call(context.Background(), "nmap", "scan", map[string]any{"target": "10.0.0.5"}); err != nil {
+		t.Errorf("Call(after disconnect) = %v, want one foreground reconnect", err)
 	}
 }
 

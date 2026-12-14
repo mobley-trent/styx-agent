@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,6 +34,8 @@ type Server struct {
 	tools    map[string]*mcp.Tool
 	handler  Handler
 	sessions []*mcp.ServerSession
+	live     []*mcp.Server
+	shared   *mcp.Server
 }
 
 // New builds an empty fake server. Register tools with AddTool; a call with no
@@ -41,11 +44,36 @@ func New(name string) *Server {
 	return &Server{Name: name, tools: map[string]*mcp.Tool{}}
 }
 
-// AddTool registers one tool with the given input schema.
+// AddTool registers one tool with the given input schema. A tool added after a
+// connection is also added to every live server, which is what makes the SDK
+// send notifications/tools/list_changed to that client.
 func (s *Server) AddTool(name, description string, schema any) {
+	tool := &mcp.Tool{Name: name, Description: description, InputSchema: schema}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.tools[name] = &mcp.Tool{Name: name, Description: description, InputSchema: schema}
+	s.tools[name] = tool
+	live := append([]*mcp.Server(nil), s.live...)
+	handler := s.handler
+	s.mu.Unlock()
+	for _, server := range live {
+		server.AddTool(tool, s.toolHandler(handler))
+	}
+}
+
+// Handler serves this fake server over the real streamable-HTTP transport, for
+// the remote-connector tests. No subprocess and no network beyond httptest. One
+// server instance serves every session, like a real server process, so a tool
+// added later is announced on the connection that is open.
+func (s *Server) Handler() http.Handler {
+	s.mu.Lock()
+	shared := s.shared
+	s.mu.Unlock()
+	if shared == nil {
+		shared = s.newServer()
+		s.mu.Lock()
+		s.shared = shared
+		s.mu.Unlock()
+	}
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return shared }, nil)
 }
 
 // SetHandler installs the tool-call handler.
@@ -55,22 +83,32 @@ func (s *Server) SetHandler(h Handler) {
 	s.handler = h
 }
 
+// newServer builds one protocol server carrying the scripted tools, and
+// registers it so tools added later reach its clients.
+func (s *Server) newServer() *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: s.Name, Version: "1"}, nil)
+	s.mu.Lock()
+	tools := make([]*mcp.Tool, 0, len(s.tools))
+	for _, t := range s.tools {
+		tools = append(tools, t)
+	}
+	handler := s.handler
+	s.mu.Unlock()
+	for _, tool := range tools {
+		server.AddTool(tool, s.toolHandler(handler))
+	}
+	s.mu.Lock()
+	s.live = append(s.live, server)
+	s.mu.Unlock()
+	return server
+}
+
 // Connector returns a mcpclient.Connector that serves this fake server over an
 // in-memory transport. Every call gets a fresh session, so each connection is
 // independent.
 func (s *Server) Connector() mcpclient.Connector {
 	return func(ctx context.Context, _ mcpclient.Server) (*mcp.ClientSession, error) {
-		server := mcp.NewServer(&mcp.Implementation{Name: s.Name, Version: "1"}, nil)
-		s.mu.Lock()
-		tools := make([]*mcp.Tool, 0, len(s.tools))
-		for _, t := range s.tools {
-			tools = append(tools, t)
-		}
-		handler := s.handler
-		s.mu.Unlock()
-		for _, tool := range tools {
-			server.AddTool(tool, s.toolHandler(handler))
-		}
+		server := s.newServer()
 
 		serverTransport, clientTransport := mcp.NewInMemoryTransports()
 		serverSession, err := server.Connect(ctx, serverTransport, nil)
