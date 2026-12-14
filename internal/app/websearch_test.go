@@ -7,6 +7,7 @@ import (
 
 	"github.com/mobley-trent/styx-agent/internal/model/fakemodel"
 	"github.com/mobley-trent/styx-agent/internal/policy"
+	"github.com/mobley-trent/styx-agent/internal/search"
 )
 
 // webSearchCall builds the policy call the loop builds for a web_search call,
@@ -34,6 +35,26 @@ func webSearchCall(t *testing.T, h *Harness) policy.Call {
 		Destructive:  tool.Destructive,
 		ExploitClass: tool.ExploitClass,
 		PublicReach:  tool.PublicReach,
+	}
+}
+
+// TestWebSearchProviderCarriesTheSessionCache pins where the cache sits: on the
+// harness's provider, not on one tool build, so every tool list the session
+// builds — a mode switch rebuilds them — asks the same cache
+// (docs/web-search-and-osint.md §9).
+func TestWebSearchProviderCarriesTheSessionCache(t *testing.T) {
+	h, err := Build(context.Background(), buildOptions(t, t.TempDir(), fakemodel.New()))
+	if err != nil {
+		t.Fatalf("Build() = %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	first := h.webSearchProvider()
+	if _, ok := first.(*search.Cache); !ok {
+		t.Fatalf("provider = %T, want the session cache over the Exa client", first)
+	}
+	if second := h.webSearchProvider(); second != first {
+		t.Error("a second call built a new provider, so the cache would not outlast one tool build")
 	}
 }
 

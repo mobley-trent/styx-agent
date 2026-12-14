@@ -298,7 +298,7 @@ Decisions #6 and #8; the assembly ticket's fold note adds the skill tool here (#
 | `web_fetch` | harness-side URL fetch | scope-checked |
 | `browser_navigate` / `browser_read` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_download` | the harness's host browser: load a URL, read the page's numbered aria snapshot, act on a snapshot handle, or write a screenshot/download artifact | scope-checked (`browser_navigate.url`) |
 | `ssh_logs` | read-only remote log fetch over SSH; harness-enforced read-only command allowlist (cat/tail/grep/zgrep-class) | scope-checked |
-| `web_search` | harness-side web search through the compiled-in provider; results are untrusted third-party text and are never fetched | public-source reach (`roe.osint_allowed`) |
+| `web_search` | harness-side web search through the compiled-in provider; results are untrusted third-party text and are never fetched; a query already asked this session is answered from a session cache, so it sends nothing and costs nothing | public-source reach (`roe.osint_allowed`) |
 | `dispatch_subagent` | spawn a role-preset subagent | n/a (delegates to its tools) |
 | `skill` | invoke a loaded agent skill (§8.4) | delegates to its steps |
 | `state_query` | read engagement state: entities, findings, neighborhood reads over the relationship graph | no |

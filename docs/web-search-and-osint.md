@@ -81,6 +81,15 @@ redirect is a configuration surprise, not a hops question). No retry (§8). The 
 requests instead of the default `auto`'s $7 (§9). `lite` serves page content from the provider's
 cache, so a result with no cached copy is left out of the response.
 
+**The session cache.** The harness wraps the client in `search.Cached` once, when it builds the
+provider, so the cache lives as long as the run. The same query text with the same `max_results`
+asks the provider once: the repeat is answered from memory, sends nothing, and costs nothing. A
+repeat that arrives while the first call is still running joins that call instead of starting a
+second. The key is the query and the cap, so a caller asking for more results than the first asked
+for is a new request. A failure is not kept — the next call tries the provider again — and the call
+is still audited and still passes `roe.osint_allowed`, because the permission covers the intent and
+the answer is still third-party text.
+
 ## 4. What authorizes a query
 
 **A query has no destination, so `policy.Targets` has nothing to check and the scope check has
@@ -198,6 +207,7 @@ and hides a rate limit the model could have worked around by asking something el
 | 429 | tool error: rate or plan limit, with the status and no retry |
 | 5xx / transport error | tool error naming the endpoint and the failure |
 | Malformed or empty response | tool error; never a silent empty result list |
+| Same query and `max_results` again in one session | answered from the session cache: no request, no cost (§9) |
 | Query empty after trimming | refused before the request |
 | Query > 512 chars | truncated, and the envelope says so |
 
@@ -211,6 +221,11 @@ provider spend bounds it with `max_results` and their plan. The client asks for 
 type, so a search bills at $4 per 1,000 requests rather than the provider default's $7. The default
 8 results stay inside the 10 a request includes; a caller that asks for more than 10 pays $1 per
 1,000 extra results.
+
+**A repeat is free.** The same query with the same `max_results` inside one session never leaves
+the machine: the provider is asked once and the session cache answers the rest (§3). That bounds
+the two costs an agent loop creates — re-asking the same question after a compaction, and several
+subagents asking it in the same fan-out.
 
 ## 10. Subagents
 

@@ -23,7 +23,8 @@ file — is documented in [RELEASING.md](RELEASING.md).
   that gates the call class `policy.Call.PublicReach`: absent or false hard-denies a search before
   the rule table, so no project overlay can widen it; present, the call allows and audits in
   engagement mode and prompts in safe mode, and it counts as network so `time_window` binds it.
-  `recon` and `webapp` gain the tool. (#171)
+  `recon` and `webapp` gain the tool. A query it has already asked in this session is answered
+  from a session cache, so a repeat sends nothing and costs nothing. (#171)
 - Fan-out is taught in prompt text and stays legible when several runs are live. The
   `dispatch_subagent` description says independent tasks may be dispatched together in one turn;
   the red team workflow names the shapes — one `recon` run per segment at enumeration, `webapp`

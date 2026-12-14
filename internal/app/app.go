@@ -262,8 +262,9 @@ type Harness struct {
 	logFetcher           agent.LogFetcher
 	// searchProvider is the session's web-search provider, built once from
 	// EXA_API_KEY (docs/web-search-and-osint.md §3). The key is read once and
-	// never rendered.
-	searchProvider *search.Exa
+	// never rendered. It carries the session cache, so a repeated query is
+	// answered here and never reaches the provider (§9).
+	searchProvider search.Provider
 	// notifier is the opt-out update notifier, or nil when it is disabled
 	// (config, env, source build, or an engagement active at startup) (§12.3).
 	notifier *update.Notifier
@@ -1143,12 +1144,14 @@ func (h *Harness) networkTooling(eng *engagement.Engagement) (agent.Fetcher, age
 // webSearchProvider returns the session's web-search provider, built once on
 // first use (docs/web-search-and-osint.md §3). EXA_API_KEY is read here and
 // nowhere else; its absence is not a startup refusal, so the first search
-// fails naming the variable (fail on demand).
+// fails naming the variable (fail on demand). The client is wrapped in the
+// session cache here, so the cache lives as long as the harness and every tool
+// build of the session — a mode switch included — shares it (§9).
 func (h *Harness) webSearchProvider() search.Provider {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.searchProvider == nil {
-		h.searchProvider = search.ExaFromEnv()
+		h.searchProvider = search.Cached(search.ExaFromEnv())
 	}
 	return h.searchProvider
 }
