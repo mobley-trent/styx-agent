@@ -11,6 +11,7 @@ import (
 // context cancellation, so an aborted turn never starts a run nobody awaits.
 type runLimiter struct {
 	mu      sync.Mutex
+	slots   int
 	free    int
 	waiters []chan struct{}
 }
@@ -20,7 +21,15 @@ func newRunLimiter(slots int) *runLimiter {
 	if slots < 1 {
 		slots = 1
 	}
-	return &runLimiter{free: slots}
+	return &runLimiter{slots: slots, free: slots}
+}
+
+// stats reports how many runs hold a slot and how many wait behind the cap,
+// for the status bar's run counter (docs/specialist-subagents.md §5.3).
+func (l *runLimiter) stats() (running, queued int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.slots - l.free, len(l.waiters)
 }
 
 // acquire takes a slot, blocking while the cap is spent, or returns ctx's

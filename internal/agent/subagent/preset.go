@@ -276,6 +276,7 @@ func ToolDescription() string {
 	for _, p := range presets {
 		b.WriteString("\n- " + p.Name + ": " + p.Description)
 	}
+	b.WriteString("\nIndependent tasks may be dispatched together in one turn: several dispatch_subagent calls in one assistant turn run concurrently, up to four at once.")
 	b.WriteString("\nThe subagent cannot delegate further; its tool calls pass the same policy engine and its permission prompts surface to the operator.")
 	return b.String()
 }

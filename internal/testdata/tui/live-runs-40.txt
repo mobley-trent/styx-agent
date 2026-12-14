@@ -1,0 +1,36 @@
+▾ subagent recon · run recon-1 · ⠋ running · recon line 09
+    recon line 00
+    recon line 01
+    recon line 02
+    recon line 03
+    recon line 04
+    recon line 05
+    recon line 06
+    recon line 07
+    recon line 08
+    recon line 09
+▾ subagent webapp · run webapp-2 · ⠋ running · webapp line 09
+    webapp line 00
+    webapp line 01
+    webapp line 02
+    webapp line 03
+    webapp line 04
+    webapp line 05
+    webapp line 06
+    webapp line 07
+    webapp line 08
+    webapp line 09
+▾ subagent identity · run identity-3 · ⠋ running · identity line 09
+    identity line 00
+    identity line 01
+    identity line 02
+    identity line 03
+    identity line 04
+    identity line 05
+    identity line 06
+    identity line 07
+    identity line 08
+    identity line 09
+… 1 more run (critic)
+>
+engagement · coding+red-team · deepseek-flash · runs 3/4 (1 queued)

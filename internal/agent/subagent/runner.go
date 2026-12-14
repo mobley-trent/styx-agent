@@ -78,6 +78,7 @@ type Config struct {
 type Runner struct {
 	cfg   Config
 	seq   atomic.Uint64
+	slots int
 	limit *runLimiter
 
 	mu sync.Mutex
@@ -92,7 +93,16 @@ func New(cfg Config) *Runner {
 	if slots <= 0 {
 		slots = DefaultMaxConcurrentRuns
 	}
-	return &Runner{cfg: cfg, limit: newRunLimiter(slots), runs: map[string]context.CancelCauseFunc{}}
+	return &Runner{cfg: cfg, slots: slots, limit: newRunLimiter(slots), runs: map[string]context.CancelCauseFunc{}}
+}
+
+// Concurrency reports the live dispatch counts the status bar renders
+// (docs/specialist-subagents.md §5.3): how many runs are executing, how many
+// wait behind the cap, and the cap itself. A queued dispatch has registered but
+// not yet taken a slot, so the counts never claim more than the cap is running.
+func (r *Runner) Concurrency() (running, queued, cap int) {
+	running, queued = r.limit.stats()
+	return running, queued, r.slots
 }
 
 // CancelAll cancels every live run, naming the gate transition that required
