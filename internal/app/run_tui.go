@@ -120,8 +120,8 @@ func runTUI(ctx context.Context, h *Harness) error {
 	})
 
 	program = tea.NewProgram(model, tea.WithContext(runCtx))
-	h.setUI(pumpEvents(runCtx, func(msg tui.EventMsg) { program.Send(msg) }))
-	h.setPromptUI(func(msg tui.PromptMsg) { program.Send(msg) })
+	h.setUI(pumpMessages(runCtx, func(ev sessions.Event) { program.Send(tui.EventMsg{Event: ev}) }))
+	h.setPromptUI(pumpMessages(runCtx, func(msg tui.PromptMsg) { program.Send(msg) }))
 	h.setSubmitter(submit)
 	// The opt-out update notifier makes its single releases fetch once, in the
 	// background, after the UI is attached so the notice renders live (§12.3).
@@ -155,32 +155,33 @@ func terminalWidth(w io.Writer) (int, bool) {
 	return width, true
 }
 
-// eventPumpDepth bounds the events queued between the harness and the
-// program. A mode switch emits a handful; the room is only there so an emit
+// messagePumpDepth bounds the messages queued between the harness and the
+// program. A mode switch emits a handful; the room is only there so a send
 // never waits on the read loop.
-const eventPumpDepth = 256
+const messagePumpDepth = 256
 
-// pumpEvents returns the sink the harness installs for session events, and
-// delivers them to send from its own goroutine. The program's message channel
-// is unbuffered, and a slash command runs inside the program's update loop: a
-// /mode switch emits events from that loop, so calling send directly would
-// wait for the loop it is blocking. The pump keeps every emit non-blocking and
-// preserves the events' order.
-func pumpEvents(ctx context.Context, send func(tui.EventMsg)) func(sessions.Event) {
-	events := make(chan sessions.Event, eventPumpDepth)
+// pumpMessages returns the sink the harness installs for one kind of TUI
+// message, and delivers it to send from its own goroutine. The program's
+// message channel is unbuffered, and a slash command runs inside the program's
+// update loop: a /mode switch emits session events from that loop, and a tool
+// call can raise a permission prompt while the loop is busy. Calling send
+// directly would wait for the loop it is blocking, so the pump keeps every
+// send non-blocking and preserves the messages' order.
+func pumpMessages[T any](ctx context.Context, send func(T)) func(T) {
+	messages := make(chan T, messagePumpDepth)
 	go func() {
 		for {
 			select {
-			case ev := <-events:
-				send(tui.EventMsg{Event: ev})
+			case msg := <-messages:
+				send(msg)
 			case <-ctx.Done():
 				return
 			}
 		}
 	}()
-	return func(ev sessions.Event) {
+	return func(msg T) {
 		select {
-		case events <- ev:
+		case messages <- msg:
 		case <-ctx.Done():
 		}
 	}

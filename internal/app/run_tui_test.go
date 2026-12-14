@@ -142,10 +142,10 @@ func TestEventPumpKeepsEmitsOffTheReadLoop(t *testing.T) {
 	defer cancel()
 
 	release := make(chan struct{})
-	received := make(chan tui.EventMsg, 4)
-	emit := pumpEvents(ctx, func(msg tui.EventMsg) {
+	received := make(chan sessions.Event, 4)
+	emit := pumpMessages(ctx, func(ev sessions.Event) {
 		<-release
-		received <- msg
+		received <- ev
 	})
 
 	emitted := make(chan struct{})
@@ -166,13 +166,50 @@ func TestEventPumpKeepsEmitsOffTheReadLoop(t *testing.T) {
 	close(release)
 	for _, want := range []string{"first", "second"} {
 		select {
-		case msg := <-received:
-			if msg.Event.Kind != sessions.KindEngagement || msg.Event.Engagement != want {
-				t.Errorf("received %v %q, want engagement %q in order", msg.Event.Kind, msg.Event.Engagement, want)
+		case ev := <-received:
+			if ev.Kind != sessions.KindEngagement || ev.Engagement != want {
+				t.Errorf("received %v %q, want engagement %q in order", ev.Kind, ev.Engagement, want)
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("the pump never delivered %q", want)
 		}
+	}
+}
+
+// The permission prompt path has the same hazard: a tool call asks for
+// approval while the UI is busy running a slash command, and the turn must not
+// wait for a card the loop cannot read yet.
+func TestPromptPumpKeepsSendOffTheReadLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	release := make(chan struct{})
+	received := make(chan tui.PromptMsg, 2)
+	prompt := pumpMessages(ctx, func(msg tui.PromptMsg) {
+		<-release
+		received <- msg
+	})
+
+	sent := make(chan struct{})
+	go func() {
+		prompt(tui.PromptMsg{Prompt: tui.Prompt{Tool: "bash"}})
+		close(sent)
+	}()
+
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a permission prompt blocked while the read loop was busy: the turn would wait on the UI")
+	}
+
+	close(release)
+	select {
+	case msg := <-received:
+		if msg.Prompt.Tool != "bash" {
+			t.Errorf("received a prompt for %q, want %q", msg.Prompt.Tool, "bash")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the permission prompt never reached the UI")
 	}
 }
 
