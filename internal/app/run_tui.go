@@ -120,7 +120,29 @@ func runTUI(ctx context.Context, h *Harness) error {
 	})
 
 	program = tea.NewProgram(model, tea.WithContext(runCtx))
-	h.setUI(func(ev sessions.Event) { program.Send(tui.EventMsg{Event: ev}) })
+
+	// Session events reach the program through a pump goroutine. The program's
+	// message channel is unbuffered, and a slash command runs inside the
+	// program's own update loop: a /mode switch emits events from that loop,
+	// so an emit that called Send directly would wait for the loop it is
+	// blocking. The pump keeps every emit non-blocking and preserves order.
+	events := make(chan sessions.Event, 256)
+	go func() {
+		for {
+			select {
+			case ev := <-events:
+				program.Send(tui.EventMsg{Event: ev})
+			case <-runCtx.Done():
+				return
+			}
+		}
+	}()
+	h.setUI(func(ev sessions.Event) {
+		select {
+		case events <- ev:
+		case <-runCtx.Done():
+		}
+	})
 	h.setPromptUI(func(msg tui.PromptMsg) { program.Send(msg) })
 	h.setSubmitter(submit)
 	// The opt-out update notifier makes its single releases fetch once, in the
