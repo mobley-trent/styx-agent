@@ -110,10 +110,11 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 		Endpoint:   srv.URL,
 		HTTPClient: newHTTPClient(srv, token, status, state),
 		MaxRetries: srv.MaxRetries,
-		// The cap rides on the response body, so it also bounds one SSE
-		// event. The SDK's own per-event cap would cut the same stream at a
-		// second, invisible limit, so it is disabled: one cap, one statement.
-		MaxEventSize: -1,
+		// One cap bounds one response body and one SSE event. The body cap
+		// cannot bound the long-lived notification stream (it spans the
+		// session), so the per-event cap is what keeps that stream from
+		// buffering without limit.
+		MaxEventSize: srv.MaxResponseBytes,
 	}
 	session, err := client.Connect(connectCtx, transport, nil)
 	if err != nil {

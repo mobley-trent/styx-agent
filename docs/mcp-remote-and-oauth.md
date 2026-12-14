@@ -119,10 +119,14 @@ None of these are optional, which is why they have defaults rather than being un
 - **A hung server must not hang the harness.** `timeout` bounds one request; a discovery call, a
   tool call, and a token refresh each get their own budget. Expiry is a tool-level error naming the
   server and the elapsed budget, never a blocked loop.
-- **A chatty server must not eat the context window.** `max_response_bytes` caps one response body,
-  which bounds each SSE event that rides inside it; the SDK's own per-event cap is disabled so there
-  is one cap and one statement. The long-lived notification stream is exempt: it spans the session
-  and carries small events, so cutting it would end the tool-list watch rather than a result.
+- **A chatty server must not eat the context window.** `max_response_bytes` is one number with two
+  bounds: it caps one response body, and it caps one SSE event on any stream. Which bound does the
+  work depends on the request. A response to a call ends, so its body is capped: a cut body cannot be
+  decoded, and the tool result says so. The standalone notification stream does not end until the
+  session does, so its body is not capped — cutting it would end the tool-list watch rather than a
+  task — and its per-event bound is what keeps a broken or hostile server from making the client
+  buffer one event without limit. Memory held per in-flight response is therefore bounded by the cap,
+  and the notification stream's total is bounded by its event cap rather than by its lifetime.
   **A cut body says so.** The body cannot be decoded past the cap, so there is no partial result to
   annotate: the tool error the model receives names the server, `max_response_bytes`, the limit it
   hit, and the fix (ask the server for a smaller result) — the same "nothing dropped without saying

@@ -569,7 +569,7 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 		}
 		// A body cut at max_response_bytes cannot be decoded, so there is no
 		// partial result: the cut itself is what the model is told (§3).
-		if limit, cut := m.truncation(server); cut {
+		if limit, cut := m.truncation(server, err); cut {
 			return "", fmt.Errorf("mcp tool %s was cut off: the response exceeded max_response_bytes (%d bytes), so it could not be read; ask the server for a smaller result", NamespacedName(server, tool), limit)
 		}
 		return "", fmt.Errorf("mcp tool %s failed: %w", NamespacedName(server, tool), err)
@@ -581,18 +581,28 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 	}
 	// A result that survived the cap is still marked, so the model knows the
 	// server's answer was bounded either way.
-	if limit, cut := m.truncation(server); cut {
+	if limit, cut := m.truncation(server, nil); cut {
 		text += fmt.Sprintf("\n[%s: response truncated at max_response_bytes (%d bytes)]", NamespacedName(server, tool), limit)
 	}
 	return text, nil
 }
 
-// truncation reports whether the remote response cap cut this call's body.
-func (m *Manager) truncation(server string) (int, bool) {
+// truncation reports whether this call hit the remote response cap, and the
+// limit it hit. The body cap records its own cut; the SDK's per-event cap does
+// not, so its error text is the only signal that the cap, and not the network,
+// ended the response.
+func (m *Manager) truncation(server string, err error) (int, bool) {
 	if m.httpCap == nil {
 		return 0, false
 	}
-	return m.httpCap.Truncation(server)
+	limit, cut := m.httpCap.Truncation(server)
+	if cut {
+		return limit, true
+	}
+	if err != nil && strings.Contains(err.Error(), "SSE event exceeded") {
+		return limit, true
+	}
+	return 0, false
 }
 
 // renderResult flattens a tool result's content into text. Text content is
