@@ -283,3 +283,72 @@ func TestHTTPConnectorStatesTheResponseCap(t *testing.T) {
 		}
 	}
 }
+
+// TestHTTPConnectorCutCostsOneCallNotTheServer pins what a cut at
+// max_response_bytes costs. The SDK fails the whole connection when a response
+// stream cannot be decoded (streamableClientConn.fail), so every tool on that
+// server is unavailable until the next call — and the next call reconnects on
+// demand, which restores all of them. The cut is per call at the model's level,
+// per connection at the transport's, and never per server for the session.
+func TestHTTPConnectorCutCostsOneCallNotTheServer(t *testing.T) {
+	f := scanServer()
+	f.AddTool("big", "A tool that answers with a large result.", map[string]any{"type": "object", "properties": map[string]any{}})
+	f.SetHandler(func(_ context.Context, tool string, _ map[string]any) (string, error) {
+		if tool == "big" {
+			return strings.Repeat("x", 200_000), nil
+		}
+		return tool + " ok", nil
+	})
+	httpServer := httptest.NewServer(f.Handler())
+	defer httpServer.Close()
+
+	srv := remoteServer(httpServer.URL)
+	srv.MaxResponseBytes = 8192
+	// One attempt: a retry would hide which call paid for the reconnect.
+	srv.MaxRetries = 0
+
+	m := mcpclient.New()
+	m.Start(context.Background(), []mcpclient.Server{srv})
+	defer func() { _ = m.Close() }()
+	if got := len(m.Tools()); got != 4 {
+		t.Fatalf("tools = %d, want 4 before the cut", got)
+	}
+
+	// A call under the cap works, so the server is good up to this point.
+	if text, err := m.Call(context.Background(), "vendor", "version", nil); err != nil || text != "version ok" {
+		t.Fatalf("Call(version) = %q, %v; want the server's result", text, err)
+	}
+
+	// The cut is stated to the model.
+	if _, err := m.Call(context.Background(), "vendor", "big", nil); err == nil {
+		t.Fatal("Call(big) = nil error, want the cut stated")
+	}
+
+	// The SDK fails the connection, and the manager reports it: the server's
+	// other tools are gone until the next call.
+	if !waitFor(t, func() bool {
+		statuses := m.Statuses()
+		return len(statuses) == 1 && statuses[0].Status == mcpclient.StatusFailed
+	}) {
+		t.Fatalf("statuses = %+v, want failed after the cut", m.Statuses())
+	}
+	if got := len(m.Tools()); got != 0 {
+		t.Errorf("tools = %d, want none while the connection is down", got)
+	}
+
+	// The next call reconnects and reaches the other tools, so the cut cost one
+	// call, not the server.
+	text, err := m.Call(context.Background(), "vendor", "version", nil)
+	if err != nil {
+		t.Fatalf("Call(version) after the cut = %v, want one foreground reconnect", err)
+	}
+	if text != "version ok" {
+		t.Errorf("Call(version) = %q, want the server's result after reconnecting", text)
+	}
+	if statuses := m.Statuses(); statuses[0].Status != mcpclient.StatusReady {
+		t.Errorf("status = %q, want ready after the reconnect", statuses[0].Status)
+	}
+	if got := len(m.Tools()); got != 4 {
+		t.Errorf("tools = %d, want the server's tools back", got)
+	}
+}

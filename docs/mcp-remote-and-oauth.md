@@ -131,8 +131,14 @@ None of these are optional, which is why they have defaults rather than being un
   annotate: the tool error the model receives names the server, `max_response_bytes`, the limit it
   hit, and the fix (ask the server for a smaller result) — the same "nothing dropped without saying
   so" contract tool-output truncation has at capture (spec §4.5). A result that survives the cap
-  carries no truncation line. A cut fails the transport, so the connection drops as §9 describes and
-  the next call reconnects on demand.
+  carries no truncation line.
+  **A cut costs the connection, not just the call.** When the stream ends mid-message the SDK's
+  streamable transport fails the whole connection, and styx reports it as §9 describes, so the
+  server's other tools are unavailable until the next call reconnects them. That is the honest
+  cost, not an oversight: a half-read stream cannot be resumed, and the only way to keep the
+  connection would be to answer the request with an error styx invented, which would misreport what
+  the server sent. The loss is bounded — one call, then one foreground reconnect, and every tool is
+  back — and `TestHTTPConnectorCutCostsOneCallNotTheServer` holds it.
 - **Retries are bounded and visible.** `max_retries` covers a failed request, and exhausting it is a
   tool error. There is no background reconnect loop (§9).
 

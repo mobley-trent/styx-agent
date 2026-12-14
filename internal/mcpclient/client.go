@@ -583,7 +583,9 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 		// A body cut at max_response_bytes cannot be decoded, so there is no
 		// partial result: the cut itself is what the model is told (§3).
 		if limit, cut := m.truncation(server, err); cut {
-			return "", fmt.Errorf("mcp tool %s was cut off: the response exceeded max_response_bytes (%d bytes), so it could not be read; ask the server for a smaller result", NamespacedName(server, tool), limit)
+			// The SDK fails the connection on a decode error, so the cut costs
+			// the connection too, and the next call reconnects it (§3, §9).
+			return "", fmt.Errorf("mcp tool %s was cut off: the response exceeded max_response_bytes (%d bytes), so it could not be read, and the connection was reset; ask the server for a smaller result (the next call reconnects)", NamespacedName(server, tool), limit)
 		}
 		return "", fmt.Errorf("mcp tool %s failed: %w", NamespacedName(server, tool), err)
 	}
