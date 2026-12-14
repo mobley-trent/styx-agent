@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 )
@@ -32,7 +33,7 @@ func (f *fakeProvider) Search(_ context.Context, query string, maxResults int) (
 	if err != nil {
 		return nil, err
 	}
-	return []Result{{Title: "hit from call", URL: "https://vendor.example/" + string(rune('0'+n)), Snippet: "s"}}, nil
+	return []Result{{Title: "hit from call", URL: "https://vendor.example/" + strconv.Itoa(n), Snippet: "s"}}, nil
 }
 
 func (f *fakeProvider) callCount() int {

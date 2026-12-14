@@ -17,7 +17,7 @@ const (
 	// APIKeyEnv is the only place the provider credential is read from
 	// (docs/web-search-and-osint.md §3): never config.yaml, never STYX.md,
 	// never a session file, never model context.
-	APIKeyEnv = "EXA_API_KEY"
+	APIKeyEnv = "EXA_API_KEY" //nolint:gosec // names the environment variable; it is not a credential.
 	// ExaEndpoint is the compiled-in Exa search endpoint (§3). There is no
 	// operator-supplied base URL in v1.3 (§12).
 	ExaEndpoint = "https://api.exa.ai/search"
