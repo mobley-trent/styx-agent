@@ -536,6 +536,67 @@ func TestMCPHeadlessReportsAuthRequiredWithoutAuthorizing(t *testing.T) {
 	}
 }
 
+// TestStartupMCPTransitionsReachALateFrontEnd pins the live stream's opening:
+// the TUI and the headless printer attach after Build, and Build is what
+// connects the MCP servers. The connect transitions must reach that front end
+// in order, not only the session log (§5.5). A transition that lands while the
+// earlier ones are still replaying must not overtake them.
+func TestStartupMCPTransitionsReachALateFrontEnd(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: nmap\n      command: nmap-mcp\n")
+
+	server := fakeserver.New("nmap")
+	server.AddTool("scan", "Run an nmap scan against a target.", nmapSchema)
+
+	opts := buildOptions(t, dir, fakemodel.New(fakemodel.WithTurns(fakemodel.Text("idle"))))
+	opts.MCPConnector = server.Connector()
+
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	// No UI is attached yet, as in a real start: Build ran the connections.
+	var got []sessions.Event
+	h.setUI(func(ev sessions.Event) {
+		if ev.Kind != sessions.KindMCP {
+			return
+		}
+		got = append(got, ev)
+		if len(got) == 1 {
+			// The server drops while the held connect line is still being
+			// delivered: the live event must land after the held ones, not
+			// inside them.
+			h.emit(sessions.Event{Kind: sessions.KindMCP, Server: "nmap", Status: string(mcpclient.StatusClosed)})
+		}
+	})
+
+	want := []string{
+		string(mcpclient.StatusConnecting),
+		string(mcpclient.StatusReady),
+		string(mcpclient.StatusClosed),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("startup events = %v, want the %d transitions %v", got, len(want), want)
+	}
+	for i, ev := range got {
+		if ev.Server != "nmap" || ev.Status != want[i] {
+			t.Errorf("event %d = %+v, want nmap %q", i, ev, want[i])
+		}
+	}
+	if got[1].Detail != "1 tool(s)" {
+		t.Errorf("ready detail = %q, want the tool count", got[1].Detail)
+	}
+
+	// Delivery is live after the hold drains, once per event.
+	h.emit(sessions.Event{Kind: sessions.KindMCP, Server: "nmap", Status: string(mcpclient.StatusFailed)})
+	if len(got) != 4 || got[3].Status != string(mcpclient.StatusFailed) {
+		t.Errorf("after attach = %v, want one live failed event", got)
+	}
+}
+
 // TestMCPHeadlessDeniesTheDefaultVerdict pins the unchanged gate: with no
 // overlay rule, an mcp__* call is denied in a headless run and never reaches
 // the server (§10, ADR-0019).

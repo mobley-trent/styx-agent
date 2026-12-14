@@ -326,6 +326,10 @@ static token (`auth: bearer`) is authorized today, through the variable `token_e
 
 Rules that hold across the table:
 
+- **Session start is visible.** The servers connect while the session is built, before the TUI
+  attaches. Those first transitions are held and replayed to the live stream when a front end
+  attaches, so `connecting` and `ready` (or a startup `failed`) appear there as well as in the
+  session log.
 - **Nothing crashes the loop.** Same rule as a stdio server that dies mid-session (spec §5.5).
 - **Nothing is silently dropped.** A call on an unavailable server returns an error naming the state
   and what is missing; it is never reported as a successful empty result.

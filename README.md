@@ -131,7 +131,9 @@ together with `url`, `args` or `env` on a remote entry, `token_env` without
 `http://` URL, and a limit that is not a positive number.
 
 Each server reports a state in the stream and the status line: `connecting`,
-`ready`, `auth_required`, `auth_failed`, `failed`, `closed`. `auth_required`
+`ready`, `auth_required`, `auth_failed`, `failed`, `closed`. The servers connect
+before the TUI attaches, and those first transitions are replayed into the
+stream, so the start of the session shows them too. `auth_required`
 means the server answered HTTP 401 or 403. styx does not start an authorization
 flow by itself: the state stays until a grant exists, and a call to that server
 returns a tool error with the same reason. `auth_failed` means styx could not
