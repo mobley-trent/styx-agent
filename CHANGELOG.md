@@ -155,6 +155,17 @@ file — is documented in [RELEASING.md](RELEASING.md).
   the coming local run viewer reuses, so a replayed session prints exactly what the TUI printed live.
   Styling is injected: the TUI passes its theme, a pipe passes a plain style with no ANSI. No output
   change for the shipped TUI, which a golden test pins. (#163)
+
+### Fixed
+
+- A slash command that emits session events no longer freezes the TUI. The program's message
+  channel is unbuffered and a command such as `/mode safe` runs inside the program's own update
+  loop, so the events it emits — including the `cancel` event that closes each live subagent run —
+  waited on the loop that was blocking on them, and the screen stopped after the mode switch.
+  Session events and permission prompts now reach the program through a pump goroutine, in order,
+  so a send made while the loop runs a command never waits on it. A permission prompt that arrived
+  during a slash command used to stall the turn the same way. (#167)
+
 ## [v0.3.0] - 2026-11-12
 
 ### Changed
