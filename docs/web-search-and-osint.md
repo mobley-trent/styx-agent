@@ -123,6 +123,9 @@ flag; the audit records each query verbatim as the record of what left the machi
 (`allow` / `prompt`+`allow-once` / `hard-deny`), reason (`public-reach` class, `roe.osint_allowed`,
 rule-table match), subagent attribution. The audit already holds full verbatim params (spec §7.5),
 so a query is recorded because it is a param — the reason is what makes it legible as disclosure.
+A call the session cache answers carries `cache_hit: true` on the same entry: the model asked, so
+the decision is still recorded, and the note says nothing left the machine. The decision itself is
+unchanged — a hit is still gated by `roe.osint_allowed` and still resolved by the rule table.
 
 ## 5. The result envelope
 
@@ -147,6 +150,10 @@ Rules the handler enforces, not the prompt:
   trimmed and control characters stripped, so a result cannot inject terminal escapes into the TUI.
 - **Zero results is success**, with an explicit `0 results` line — never an empty string, which the
   model would read as a failed call.
+- **A cache hit says so.** A repeat of the same query and `max_results` adds one line after the
+  query — `[cache hit: this exact query already ran in this session, so nothing was sent to exa]` —
+  so the saving is visible in the transcript, not only on the bill (§9). The first call's envelope
+  carries no such line, and the audit entry for the repeat carries `cache_hit` (§4).
 - **The header is fixed** and names the provider and the untrusted status. There is no digest step:
   summarizing results would need a model call, add cost, and launder injected text through the
   model's own voice — the worst of both.
@@ -207,7 +214,7 @@ and hides a rate limit the model could have worked around by asking something el
 | 429 | tool error: rate or plan limit, with the status and no retry |
 | 5xx / transport error | tool error naming the endpoint and the failure |
 | Malformed or empty response | tool error; never a silent empty result list |
-| Same query and `max_results` again in one session | answered from the session cache: no request, no cost (§9) |
+| Same query and `max_results` again in one session | answered from the session cache: no request, no cost, and the envelope says so (§5, §9) |
 | Query empty after trimming | refused before the request |
 | Query > 512 chars | truncated, and the envelope says so |
 
@@ -222,10 +229,12 @@ type, so a search bills at $4 per 1,000 requests rather than the provider defaul
 8 results stay inside the 10 a request includes; a caller that asks for more than 10 pays $1 per
 1,000 extra results.
 
-**A repeat is free.** The same query with the same `max_results` inside one session never leaves
-the machine: the provider is asked once and the session cache answers the rest (§3). That bounds
-the two costs an agent loop creates — re-asking the same question after a compaction, and several
-subagents asking it in the same fan-out.
+**A repeat is free, and it says so.** The same query with the same `max_results` inside one session
+never leaves the machine: the provider is asked once and the session cache answers the rest (§3).
+That bounds the two costs an agent loop creates — re-asking the same question after a compaction,
+and several subagents asking it in the same fan-out. The repeat is not silent: its result envelope
+states the hit (§5), and its audit entry carries `cache_hit` (§4), so an operator sees the saving
+without reading the provider's bill.
 
 ## 10. Subagents
 

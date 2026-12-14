@@ -74,6 +74,29 @@ func TestCacheServesARepeatQuery(t *testing.T) {
 	}
 }
 
+// TestCacheReportsTheHit is the envelope's and the audit's source of truth: the
+// first call says it was not served from the cache, and the repeat says it was.
+func TestCacheReportsTheHit(t *testing.T) {
+	inner := &fakeProvider{}
+	c := Cached(inner)
+
+	if c.Holds("acme vpn cve", 8) {
+		t.Error("Holds() = true before any search")
+	}
+	if _, cached, err := c.SearchCached(context.Background(), "acme vpn cve", 8); err != nil || cached {
+		t.Errorf("first SearchCached() = cached %v, err %v, want a live request", cached, err)
+	}
+	if !c.Holds("acme vpn cve", 8) {
+		t.Error("Holds() = false for a query the cache now answers")
+	}
+	if _, cached, err := c.SearchCached(context.Background(), "acme vpn cve", 8); err != nil || !cached {
+		t.Errorf("repeat SearchCached() = cached %v, err %v, want a hit", cached, err)
+	}
+	if got := inner.callCount(); got != 1 {
+		t.Errorf("the provider was asked %d times, want 1", got)
+	}
+}
+
 // TestCacheKeyIncludesTheCap pins the key: results for 3 hits cannot answer a
 // request for 20, so the cap is part of what makes a query identical.
 func TestCacheKeyIncludesTheCap(t *testing.T) {

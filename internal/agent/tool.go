@@ -52,6 +52,12 @@ type Tool struct {
 	// Targets maps the call's arguments onto the concrete destinations it
 	// intends to touch (§7.2). Pure file tools leave it nil.
 	Targets func(args map[string]any) []policy.Target
+	// CacheHit reports whether this call will be answered from a cache the
+	// harness already holds, so it reaches nothing outside. The loop asks
+	// before execution, because the audit record is written first (spec §5.3)
+	// and the record must say so; the handler still produces the answer. Nil
+	// means the tool has no cache.
+	CacheHit func(args map[string]any) bool
 }
 
 // Descriptor is the tool's descriptor as the model sees it. Built-in tools

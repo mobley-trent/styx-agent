@@ -26,6 +26,53 @@ func (s *stubSearch) Search(_ context.Context, query string, maxResults int) ([]
 	return s.results, s.err
 }
 
+// TestWebSearchToolMarksACacheHit pins both halves of the visibility
+// (docs/web-search-and-osint.md §5, §9): the first envelope is unchanged, the
+// repeat says nothing was sent, and the audit probe sees the same hit the
+// handler took — with the same key, so a different cap is not a hit.
+func TestWebSearchToolMarksACacheHit(t *testing.T) {
+	inner := &stubSearch{results: []search.Result{
+		{Title: "Acme advisory", URL: "https://vendor.example/a", Snippet: "Affected builds"},
+	}}
+	tool := WebSearchTool(search.Cached(inner))
+	args := map[string]any{"query": "acme vpn cve", "max_results": 8}
+
+	if tool.CacheHit == nil {
+		t.Fatal("a cache-backed provider left the audit probe nil")
+	}
+	if tool.CacheHit(args) {
+		t.Error("the audit probe says cache hit before the query ever ran")
+	}
+
+	first, err := tool.Handler(context.Background(), args)
+	if err != nil {
+		t.Fatalf("first Handler() = %v", err)
+	}
+	if strings.Contains(first, "cache hit") {
+		t.Errorf("the first envelope claims a cache hit:\n%s", first)
+	}
+
+	second, err := tool.Handler(context.Background(), args)
+	if err != nil {
+		t.Fatalf("second Handler() = %v", err)
+	}
+	if !strings.Contains(second, "[cache hit: this exact query already ran in this session, so nothing was sent to exa]") {
+		t.Errorf("the repeat envelope does not state the hit:\n%s", second)
+	}
+	if inner.calledAt != 1 {
+		t.Errorf("the provider was asked %d times, want 1", inner.calledAt)
+	}
+	if !tool.CacheHit(args) {
+		t.Error("the audit probe misses a query the cache now holds")
+	}
+	if tool.CacheHit(map[string]any{"query": "acme vpn cve", "max_results": 20}) {
+		t.Error("the audit probe calls a different result cap a hit")
+	}
+	if want := second[len(searchHeader)+2:]; !strings.HasPrefix(want, "query: acme vpn cve\n[cache hit:") {
+		t.Errorf("the cache line is not after the query line:\n%s", second)
+	}
+}
+
 // TestWebSearchToolIsTargetless pins the classification (§2, ADR-0018): a
 // search has no destination, so the tool declares no Targets at all and is
 // marked public reach instead.

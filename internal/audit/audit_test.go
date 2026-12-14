@@ -16,6 +16,29 @@ import (
 // auditClock is the instant every test stamps with.
 const auditClock = "2026-09-30T12:00:00Z"
 
+// TestRecordCarriesTheCacheHitOnlyWhenSet pins the wire name and the omission:
+// a cached call says so, and every other decision's line stays byte-identical
+// to what it was before the field existed.
+func TestRecordCarriesTheCacheHitOnlyWhenSet(t *testing.T) {
+	var sink bytes.Buffer
+	w := NewWriter(&sink, WithClock(fixedClock(t)))
+
+	if err := w.Append(Record{Tool: "web_search", Verdict: VerdictAllow, CacheHit: true}); err != nil {
+		t.Fatalf("Append() = %v", err)
+	}
+	if line := sink.String(); !strings.Contains(line, `"cache_hit":true`) {
+		t.Errorf("record line = %s, want a cache_hit note", line)
+	}
+
+	sink.Reset()
+	if err := w.Append(Record{Tool: "read_file", Verdict: VerdictAllow}); err != nil {
+		t.Fatalf("Append() = %v", err)
+	}
+	if line := sink.String(); strings.Contains(line, "cache_hit") {
+		t.Errorf("record line = %s, want no cache_hit for an ordinary call", line)
+	}
+}
+
 func fixedClock(t *testing.T) func() time.Time {
 	t.Helper()
 	at, err := time.Parse(time.RFC3339, auditClock)
