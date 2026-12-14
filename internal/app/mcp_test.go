@@ -597,6 +597,45 @@ func TestStartupMCPTransitionsReachALateFrontEnd(t *testing.T) {
 	}
 }
 
+// TestStartupMCPLaunchFailureReachesALateFrontEnd pins the failing half of the
+// startup replay: a server that never launches is a `failed` line for the first
+// front end, with the reason, and not only a line in the session log (§5.5,
+// §9). The real stdio connector runs, so the launch itself fails.
+func TestStartupMCPLaunchFailureReachesALateFrontEnd(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join(".styx", "config.yaml"),
+		"mcp:\n  servers:\n    - name: vendor\n      command: /nonexistent-mcp-server-xyz\n")
+
+	opts := buildOptions(t, dir, fakemodel.New(fakemodel.WithTurns(fakemodel.Text("idle"))))
+
+	h, err := Build(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Build() = %v, want a failed launch to start the session", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	// No UI is attached yet, as in a real start: the launch already failed.
+	var got []sessions.Event
+	h.setUI(func(ev sessions.Event) {
+		if ev.Kind == sessions.KindMCP {
+			got = append(got, ev)
+		}
+	})
+
+	if len(got) != 2 {
+		t.Fatalf("startup events = %v, want connecting then failed", got)
+	}
+	if got[0].Server != "vendor" || got[0].Status != string(mcpclient.StatusConnecting) {
+		t.Errorf("event 0 = %+v, want vendor connecting", got[0])
+	}
+	if got[1].Server != "vendor" || got[1].Status != string(mcpclient.StatusFailed) {
+		t.Fatalf("event 1 = %+v, want vendor failed", got[1])
+	}
+	if !strings.Contains(got[1].Detail, "launch failed") || !strings.Contains(got[1].Detail, "no such file") {
+		t.Errorf("failed detail = %q, want the launch failure reason", got[1].Detail)
+	}
+}
+
 // TestMCPHeadlessDeniesTheDefaultVerdict pins the unchanged gate: with no
 // overlay rule, an mcp__* call is denied in a headless run and never reaches
 // the server (§10, ADR-0019).
