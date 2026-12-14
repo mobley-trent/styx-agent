@@ -26,6 +26,11 @@ const (
 	// DefaultMaxBytes caps the response body read. Anything larger is refused
 	// rather than truncated into unparseable JSON.
 	DefaultMaxBytes = 1 << 20
+	// SearchType is the provider's low-cost search type (§3, §9): $4 per 1k
+	// requests instead of the default `auto`'s $7. It returns the same
+	// title / URL / highlight shape this client reads, from the provider's
+	// cache, so a page with no cached copy is left out of the response.
+	SearchType = "lite"
 )
 
 // Exa is the shipped search provider: Exa's search endpoint over plain HTTP,
@@ -66,6 +71,7 @@ func ExaFromEnv() *Exa { return NewExa(os.Getenv(APIKeyEnv)) }
 // without fetching any page.
 type exaRequest struct {
 	Query      string      `json:"query"`
+	Type       string      `json:"type"`
 	NumResults int         `json:"numResults"`
 	Contents   exaContents `json:"contents"`
 }
@@ -117,6 +123,7 @@ func (e *Exa) Search(ctx context.Context, query string, maxResults int) ([]Resul
 
 	body, err := json.Marshal(exaRequest{
 		Query:      query,
+		Type:       SearchType,
 		NumResults: maxResults,
 		Contents:   exaContents{Highlights: true},
 	})

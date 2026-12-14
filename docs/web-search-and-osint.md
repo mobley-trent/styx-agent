@@ -76,7 +76,10 @@ Queries are audited verbatim (§4) precisely so this is legible afterwards.
 
 **Transport.** One `POST` to the compiled-in `https://api.exa.ai/search` endpoint, 15-second
 timeout, response body read through a byte cap, redirects refused (the endpoint is fixed; a
-redirect is a configuration surprise, not a hops question). No retry (§8).
+redirect is a configuration surprise, not a hops question). No retry (§8). The client always sends
+`type: "lite"`, the provider's low-cost type: the same title / URL / highlight shape at $4 per 1k
+requests instead of the default `auto`'s $7 (§9). `lite` serves page content from the provider's
+cache, so a result with no cached copy is left out of the response.
 
 ## 4. What authorizes a query
 
@@ -204,7 +207,10 @@ and hides a rate limit the model could have worked around by asking something el
 usage accounting ([`docs/budget-cap.md`](budget-cap.md), ADR-0010); a provider call is not a model
 turn, and pricing one would be the pre-call estimate that ADR-0010 forbids. So the ceiling bounds
 model spend only, stated plainly here rather than implied by silence; an operator who cares about
-provider spend bounds it with `max_results` and their plan.
+provider spend bounds it with `max_results` and their plan. The client asks for the `lite` search
+type, so a search bills at $4 per 1,000 requests rather than the provider default's $7. The default
+8 results stay inside the 10 a request includes; a caller that asks for more than 10 pays $1 per
+1,000 extra results.
 
 ## 10. Subagents
 

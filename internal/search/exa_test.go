@@ -67,6 +67,25 @@ func TestExaSearchDecodesResults(t *testing.T) {
 	}
 }
 
+// TestExaSearchAsksForLite checks the wire body, not the struct: the search type
+// is what the operator is billed on (§9), and `lite` costs $4 per 1k where the
+// provider's default `auto` costs $7.
+func TestExaSearchAsksForLite(t *testing.T) {
+	var raw map[string]any
+	c := stubExa(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("request body is not JSON: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	})
+	if _, err := c.Search(context.Background(), "q", 8); err != nil {
+		t.Fatalf("Search() = %v", err)
+	}
+	if got, _ := raw["type"].(string); got != "lite" {
+		t.Errorf("request type = %q, want \"lite\"", got)
+	}
+}
+
 func TestExaSearchCapsResults(t *testing.T) {
 	c := stubExa(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[{"url":"https://a"},{"url":"https://b"},{"url":"https://c"}]}`))
