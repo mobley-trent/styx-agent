@@ -12,6 +12,25 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Remote MCP servers: an `mcp.servers` entry can now reach a server over streamable HTTP instead of
+  launching a subprocess, with the transport inferred from the keys it declares (`command` means
+  `stdio`, `url` means `http`). New keys, each with a default: `url`, `auth` (`oauth` by default,
+  also `bearer` and `none`), `token_env` (the name of the variable holding a bearer token, never the
+  token), `client_id` for a preregistered OAuth client, `timeout` (30s), `connect_timeout` (10s),
+  `max_response_bytes` (1 MiB), and `max_retries` (3). Validation refuses a key that would otherwise
+  be silently ignored: `command` with `url`, an `http` entry with `args` or `env`, `token_env`
+  without `auth: bearer`, `client_id` without `auth: oauth`, `sse`, a non-loopback `http://` URL,
+  and a non-positive limit. Existing entries parse unchanged. A remote server that answers HTTP 401
+  or 403 reports the new `auth_required` state with the command that authorizes it, and the session
+  keeps running; a `token_env` that names an unset variable reports `auth_failed` and names the
+  variable. Neither adds an exit code, and nothing reconnects in the background: the next call is
+  the retry. `max_response_bytes` bounds one response body and one SSE event. A body over the cap
+  cannot be decoded, so the tool result names the tool, the key, the limit it hit, and the fix,
+  instead of a bare decode error; the long-lived notification stream is not cut (it spans the
+  session), and its per-event bound is what keeps a broken server from buffering one event without
+  limit. A tool-list change now re-discovers that server and the lifecycle event names what was
+  added or removed; a server-initiated request (sampling, roots, elicitation) is refused with a
+  protocol error and one lifecycle note. (#172)
 - `web_search` is the harness's own search tool: query text out, third-party titles, URLs, and
   snippets back, and never a page fetch. It carries no scope targets at all — a query has no
   destination — and reaches Exa over plain HTTP from a compiled-in endpoint, reading `EXA_API_KEY`
