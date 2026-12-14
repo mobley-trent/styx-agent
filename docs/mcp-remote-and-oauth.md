@@ -180,6 +180,9 @@ The flow starts only from an explicit operator action:
 - `/mcp` → select a server → *authorize*, or
 - `styx mcp auth <server>` before the session (the only route in `-n`, §8).
 
+Neither exists yet: they are the OAuth step (§6–§7). Until they do, a 401 leaves the server
+`auth_required` for the life of the process, and §9 says what that reads like.
+
 Two consequences, both intended:
 
 - **The model can never propose a grant.** A lazy-on-first-tool-call flow would make the model's
@@ -281,9 +284,10 @@ authorization URL is shown on an **authorization card** in the live region:
 `-n` never starts a flow. There is no browser, no card, and no prompt to convert into a permission —
 the operator is not there (ADR-0007). Concretely:
 
-- No usable stored token → the server comes up `failed` with the reason `auth_required`, a lifecycle
-  event, and tool calls that return an error naming `styx mcp auth <server>`. **The run proceeds**;
-  it is not refused, and it is not made unusable by one un-authorized server.
+- No usable stored token → the server comes up `auth_required`, with a lifecycle event, and tool
+  calls return an error saying the server needs authorization and that styx cannot authorize it yet
+  (`styx mcp auth` arrives with the OAuth step). **The run proceeds**; it is not refused, and it is
+  not made unusable by one un-authorized server.
 - A refresh token is still used, because that grant was authorized when a human completed the flow;
   spending a refresh token is not a new authorization. A failed refresh is a tool-level error.
 - `auth: bearer` works headless with the environment variable set, which is the intended way to run a
@@ -296,28 +300,35 @@ the operator is not there (ADR-0007). Concretely:
 ## 9. Failure, refusal, and revocation
 
 Remote failures join the taxonomy stdio already has, with two states added because auth is an
-actionable fact rather than a failure:
+actionable fact rather than a failure.
+
+**What the transport branch ships, and what waits.** The two states exist and the messages that
+report them are final; the actions behind them do not exist yet. The `/mcp` view, `styx mcp auth
+<server>`, the token store, and the OAuth flow itself (§5–§7) are the next step of this work. On
+this branch an `auth_required` server stays that way, and both the lifecycle event and the tool
+error say so: the server needs authorization and styx cannot authorize it yet. A server that takes a
+static token (`auth: bearer`) is authorized today, through the variable `token_env` names.
 
 | State | Means | Operator sees | Model sees |
 |---|---|---|---|
 | `connecting` | dialing, TLS, initialize | status line | nothing yet |
 | `ready` | connected, tools registered | tool count | the tools |
-| `auth_required` | reachable, request rejected with 401/403, no usable token | lifecycle event + `/mcp` row naming the fix | tool error: not authorized; the operator must authorize this server |
-| `auth_failed` | the flow was cancelled, timed out, refused, or is impossible under `-n` | the reason | tool error naming the state |
-| `failed` | could not connect, TLS refused, DNS failed, `token_env` unset, refresh failed | lifecycle event with the reason | tool error naming the server and the reason |
-| `closed` | the connection dropped mid-session | lifecycle event | tool error; the next call attempts one foreground reconnect |
+| `auth_required` | reachable, request rejected with 401/403, no usable token | lifecycle event naming the server | tool error: the server needs authorization and styx cannot authorize it yet |
+| `auth_failed` | styx could not assemble the credential, or the flow was cancelled, timed out, or refused | the reason | tool error naming the state |
+| `failed` | could not connect, TLS refused, DNS failed, a refresh failed, or the connection dropped mid-session | lifecycle event with the reason | tool error naming the server and the reason; the next call attempts one foreground reconnect |
+| `closed` | the harness shut the server down cleanly | lifecycle event | the tools are gone with the session |
 
 Rules that hold across the table:
 
 - **Nothing crashes the loop.** Same rule as a stdio server that dies mid-session (spec §5.5).
 - **Nothing is silently dropped.** A call on an unavailable server returns an error naming the state
-  and the fix; it is never reported as a successful empty result.
+  and what is missing; it is never reported as a successful empty result.
 - **No background retry.** A retry that eventually succeeds would add tools to a session on its own
   schedule; the operator's next action is the retry.
-- **Errors carry no secrets.** The state and reason name the server, host, and — for auth — the fix.
-  They never include a header, a token, or a response body that could contain one.
+- **Errors carry no secrets.** The state and reason name the server and the host. They never include
+  a header, a token, or a response body that could contain one.
 
-**Revocation.**
+**Revocation** — part of the OAuth step, and none of it exists on this branch yet.
 
 - `styx mcp auth --revoke <server>` deletes that project's stored authorization; `--revoke --all`
   deletes every stored MCP authorization for the user. Both ask for confirmation, because a grant
