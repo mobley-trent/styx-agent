@@ -888,7 +888,6 @@ func wrapAuthURLLines(url string, width int) []string {
 			lines = append(lines, line)
 			line = continuationPrefix
 			lineWidth = lipgloss.Width(continuationPrefix)
-			hasText = false
 		}
 		line += string(r)
 		lineWidth += runeWidth

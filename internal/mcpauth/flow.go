@@ -67,7 +67,7 @@ type Action struct {
 // ends. The card itself handles opening a browser; only a pasted redirect and
 // a cancellation come back here.
 type CardUI interface {
-	Show(card Card) (actions <-chan Action, close func(), err error)
+	Show(card Card) (actions <-chan Action, closeCard func(), err error)
 }
 
 // Flow drives one operator-initiated authorization for one remote server
@@ -107,7 +107,7 @@ func (f *Flow) Authorize(ctx context.Context) error {
 	if errors.Is(err, mcpclient.ErrAuthFailed) {
 		return err
 	}
-	return fmt.Errorf("%w: %s: %s", mcpclient.ErrAuthFailed, f.Server, safeFlowError(err))
+	return fmt.Errorf("%w: %s: %w", mcpclient.ErrAuthFailed, f.Server, safeFlowError(err))
 }
 
 func (f *Flow) window() time.Duration {

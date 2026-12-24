@@ -301,6 +301,7 @@ func (s *Store) save(path string, f tokenFile) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("mcpauth: create %s: %w", dir, err)
 	}
+	//nolint:gosec // the token file is the credential store; it is written with mode 0600.
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("mcpauth: encode token file: %w", err)

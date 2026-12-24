@@ -288,15 +288,19 @@ func (c cliAuthCard) Show(card mcpauth.Card) (<-chan mcpauth.Action, func(), err
 	if scopes == "" {
 		scopes = "none"
 	}
-	fmt.Fprintf(c.out, "authorize %s (server authorization)\n", card.Server)
-	fmt.Fprintf(c.out, "  endpoint: %s\n", card.Endpoint)
+	var cardText strings.Builder
+	fmt.Fprintf(&cardText, "authorize %s (server authorization)\n", card.Server)
+	fmt.Fprintf(&cardText, "  endpoint: %s\n", card.Endpoint)
 	if card.Issuer != "" {
-		fmt.Fprintf(c.out, "  issuer: %s\n", card.Issuer)
+		fmt.Fprintf(&cardText, "  issuer: %s\n", card.Issuer)
 	}
-	fmt.Fprintf(c.out, "  scopes: %s\n", scopes)
-	fmt.Fprintf(c.out, "  open: %s\n", card.URL)
-	fmt.Fprintf(c.out, "  waiting for the callback on %s\n", card.Redirect)
-	fmt.Fprintln(c.out, "  type o to open the URL in a browser, paste the redirect URL, or press Enter to cancel")
+	fmt.Fprintf(&cardText, "  scopes: %s\n", scopes)
+	fmt.Fprintf(&cardText, "  open: %s\n", card.URL)
+	fmt.Fprintf(&cardText, "  waiting for the callback on %s\n", card.Redirect)
+	fmt.Fprintln(&cardText, "  type o to open the URL in a browser, paste the redirect URL, or press Enter to cancel")
+	if _, err := io.WriteString(c.out, cardText.String()); err != nil {
+		return nil, nil, err
+	}
 
 	go func() {
 		scanner := bufio.NewScanner(c.in)
@@ -307,16 +311,16 @@ func (c cliAuthCard) Show(card mcpauth.Card) (<-chan mcpauth.Action, func(), err
 				return
 			default:
 			}
-			switch {
-			case line == "":
+			switch line {
+			case "":
 				select {
 				case actions <- mcpauth.Action{Kind: mcpauth.ActionCancel}:
 				case <-done:
 				}
 				return
-			case line == "o" || line == "O":
+			case "o", "O":
 				if err := c.open(card.URL); err != nil {
-					fmt.Fprintf(c.out, "  %v\n", err)
+					_, _ = fmt.Fprintf(c.out, "  %v\n", err)
 				}
 			default:
 				select {

@@ -357,7 +357,6 @@ func (h *Harness) refreshMCPTools() {
 	h.mu.Lock()
 	mcp := h.mcp
 	old := h.Tools
-	loop := h.Loop
 	runner := h.subagents
 	h.mu.Unlock()
 	if mcp == nil || old == nil {
@@ -382,7 +381,7 @@ func (h *Harness) refreshMCPTools() {
 	}
 	h.mu.Lock()
 	h.Tools = reg
-	loop = h.Loop
+	loop := h.Loop
 	h.mu.Unlock()
 	if loop != nil {
 		loop.SetTools(reg)

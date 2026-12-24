@@ -149,6 +149,7 @@ func (a *stubAS) serveAS(w http.ResponseWriter, r *http.Request) {
 		rq.Set("code", code)
 		rq.Set("state", q.Get("state"))
 		loc.RawQuery = rq.Encode()
+		//nolint:gosec // the test stub redirects only to the client's loopback callback.
 		http.Redirect(w, r, loc.String(), http.StatusFound)
 	case "/token":
 		a.serveToken(w, r)
@@ -404,6 +405,7 @@ func (f *fixture) flow(card CardUI, server, clientID string, window time.Duratio
 
 func readFile(t *testing.T, path string) []byte {
 	t.Helper()
+	//nolint:gosec // test reads the token file under its own temp dir.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

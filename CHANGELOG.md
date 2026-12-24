@@ -12,6 +12,16 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Remote MCP OAuth servers now authorize through an operator-only authorization-code flow with PKCE
+  and a loopback callback. `styx mcp auth <server>` and the `/mcp` panel show a distinct server
+  authorization card with the endpoint, issuer, scopes, callback, expiry, and the URL to open or
+  paste back; revoking asks for confirmation first. Grants are stored per project and server under
+  `~/.local/share/styx/mcp/<project>/<server>/` in mode `0600`, refresh is serialized across
+  sessions, and token values never appear in the UI, lifecycle detail, audit trail, or tool
+  results. Authorize, refresh, and revoke write auth audit records; a failed authorize or refresh
+  audit refuses the action, and a failed revoke audit still deletes the local grant and reports the
+  failure. `styx mcp auth` lists every server's transport, status, auth state, issuer, scopes,
+  expiry, and token path. (#173)
 - Remote MCP servers: an `mcp.servers` entry can now reach a server over streamable HTTP instead of
   launching a subprocess, with the transport inferred from the keys it declares (`command` means
   `stdio`, `url` means `http`). New keys, each with a default: `url`, `auth` (`oauth` by default,

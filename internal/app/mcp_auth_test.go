@@ -110,13 +110,13 @@ func (s *appStub) serveAS(w http.ResponseWriter, r *http.Request) {
 		rq.Set("code", code)
 		rq.Set("state", q.Get("state"))
 		loc.RawQuery = rq.Encode()
+		//nolint:gosec // the test stub redirects only to the client's loopback callback.
 		http.Redirect(w, r, loc.String(), http.StatusFound)
 	case "/token":
 		_ = r.ParseForm()
-		scope := "mcp:tools"
 		if r.Form.Get("grant_type") == "authorization_code" {
 			s.mu.Lock()
-			scope = s.codes[r.Form.Get("code")]
+			scope := s.codes[r.Form.Get("code")]
 			delete(s.codes, r.Form.Get("code"))
 			s.tokenNo++
 			n := s.tokenNo
@@ -311,6 +311,7 @@ func TestMCPAuthorizeReconnectsAndRegistersTools(t *testing.T) {
 	if !foundAuth {
 		t.Fatalf("no auth audit record was written for the authorization: %+v", records)
 	}
+	//nolint:gosec // test reads the audit file written in its own temp dir.
 	rawAudit, _ := os.ReadFile(filepath.Join(dir, audit.SessionFileName(pinnedNow(t))))
 	if strings.Contains(string(rawAudit), "access-token") {
 		t.Errorf("audit file carries a token value:\n%s", rawAudit)
@@ -451,6 +452,7 @@ func TestMCPCLIAuthorizeListAndRevoke(t *testing.T) {
 
 	// The audit trail has the auth entry, as a distinct record kind carrying
 	// no token.
+	//nolint:gosec // test reads the audit file written in its own temp dir.
 	rawAudit, err := os.ReadFile(filepath.Join(dir, audit.SessionFileName(now)))
 	if err != nil {
 		t.Fatalf("read audit trail: %v", err)
@@ -509,6 +511,7 @@ func TestMCPCLIAuthorizeListAndRevoke(t *testing.T) {
 	if ts := store.TokenSource("vendor", stub.mcpURL); ts != nil {
 		t.Error("TokenSource() non-nil after CLI revoke")
 	}
+	//nolint:gosec // test reads the audit file written in its own temp dir.
 	rawAudit, _ = os.ReadFile(filepath.Join(dir, audit.SessionFileName(now)))
 	if !strings.Contains(string(rawAudit), `"action":"revoke"`) {
 		t.Errorf("audit trail has no revoke entry:\n%s", rawAudit)
