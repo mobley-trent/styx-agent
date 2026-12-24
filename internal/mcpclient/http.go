@@ -94,9 +94,10 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 	defer cancel()
 
 	transport := &mcp.StreamableClientTransport{
-		Endpoint:   srv.URL,
-		HTTPClient: newHTTPClient(srv, token, state),
-		MaxRetries: srv.MaxRetries,
+		Endpoint:     srv.URL,
+		HTTPClient:   newHTTPClient(srv, token, state),
+		OAuthHandler: srv.OAuth,
+		MaxRetries:   srv.MaxRetries,
 		// One cap bounds one response body and one SSE event. The body cap
 		// cannot bound the long-lived notification stream (it spans the
 		// session), so the per-event cap is what keeps that stream from
@@ -105,6 +106,9 @@ func (h *HTTPConnector) Connect(ctx context.Context, srv Server) (*mcp.ClientSes
 	}
 	session, err := client.Connect(connectCtx, transport, nil)
 	if err != nil {
+		if errors.Is(err, ErrAuthRequired) || errors.Is(err, ErrAuthFailed) {
+			return nil, err
+		}
 		if authErr := state.authError(); authErr != nil {
 			return nil, authErr
 		}

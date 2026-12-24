@@ -31,6 +31,7 @@ import (
 	"github.com/mobley-trent/styx-agent/internal/engagement"
 	"github.com/mobley-trent/styx-agent/internal/engagementstate"
 	"github.com/mobley-trent/styx-agent/internal/findingsexport"
+	"github.com/mobley-trent/styx-agent/internal/mcpauth"
 	"github.com/mobley-trent/styx-agent/internal/mcpclient"
 	"github.com/mobley-trent/styx-agent/internal/memory"
 	"github.com/mobley-trent/styx-agent/internal/model"
@@ -227,6 +228,7 @@ type Harness struct {
 	// feeds, and replaced with the store on every gate activation (§7.3).
 	pendingParses *parsers.Tracker
 	mcp           *mcpclient.Manager
+	mcpAuth       *mcpauth.Store
 	compactor     *agent.Compactor
 	out           io.Writer
 	// errOut is stderr: the harness's own voice and, headless, the whole
@@ -497,6 +499,10 @@ func Build(ctx context.Context, opts Options) (*Harness, error) {
 		logFetcher:           opts.LogFetcher,
 	}
 	h.compactor = newCompactor(cfg, client, h.currentModel, h.emit)
+	// Remote MCP authorizations live per project, outside the repository, and
+	// every authorize/refresh/revoke is audited through the session trail
+	// (docs/mcp-remote-and-oauth.md §6, §9).
+	h.mcpAuth = mcpauth.NewStore(workDir, mcpauth.WithClock(now), mcpauth.WithAudit(h.recordAuth))
 	if eng != nil {
 		h.engagementStart = now()
 	}
@@ -1014,7 +1020,7 @@ func (h *Harness) ensureMCP() *mcpclient.Manager {
 
 	configured := make([]mcpclient.Server, 0, len(servers))
 	for _, s := range servers {
-		configured = append(configured, mcpclient.Server{
+		srv := mcpclient.Server{
 			Name:             s.Name,
 			Command:          s.Command,
 			Args:             s.Args,
@@ -1025,7 +1031,14 @@ func (h *Harness) ensureMCP() *mcpclient.Manager {
 			ConnectTimeout:   s.ConnectTimeout,
 			MaxResponseBytes: s.MaxResponseBytes,
 			MaxRetries:       s.MaxRetries,
-		})
+		}
+		if s.IsHTTP() && s.Auth == config.AuthOAuth {
+			// The handler hands out the stored token source and never starts a
+			// flow from a session (ADR-0020). An absent grant leaves the request
+			// unauthenticated, so its 401 is auth_required (§5, §9).
+			srv.OAuth = h.mcpAuth.Handler(s.Name, s.URL)
+		}
+		configured = append(configured, srv)
 	}
 	// A remote server that answers 401 is `auth_required` and the session
 	// proceeds (docs/mcp-remote-and-oauth.md §5). Nothing here starts an

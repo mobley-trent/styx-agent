@@ -26,6 +26,7 @@ import (
 const usage = `Usage: styx [flags]
        styx update
        styx view <session-id | path.jsonl>
+       styx mcp auth [<server> | --revoke <server> | --revoke --all]
 
 styx-agent: a terminal agent harness for coding plus red-team, reverse-
 engineering, and blue-team work, with harness-enforced dual-mode safety.
@@ -79,6 +80,15 @@ Commands:
                         Usage: styx view <session-id | path.jsonl>
   update                Print the latest release and the upgrade command for
                         the detected install source (no self-updater)
+  mcp auth [<server>]   List configured MCP servers and their authorization
+                        state (read-only)
+  mcp auth <server>     Authorize a remote OAuth MCP server through its
+                        authorization card
+  mcp auth --revoke <server>
+                        Revoke one server's stored authorization
+  mcp auth --revoke --all
+                        Revoke every stored MCP authorization for the user
+                        (docs/mcp-remote-and-oauth.md §13)
 
 Exit codes:
   0  clean — the run finished and no gate failed it
@@ -100,6 +110,10 @@ Configuration:
 // runApp is the launch seam. Tests replace it to assert the options a CLI
 // invocation produces without starting a terminal program.
 var runApp = app.Run
+
+// runMCPCommand is the `styx mcp` seam. Tests replace it to assert the parsed
+// options without touching the operator's filesystem or config.
+var runMCPCommand = app.MCP
 
 func main() {
 	stdout, stderr, code := run(os.Args, moduleVersion())
@@ -125,6 +139,9 @@ func run(argv []string, version string) (stdout, stderr string, exitCode int) {
 	}
 	if len(argv) > 1 && argv[1] == "view" {
 		return runView(argv[2:])
+	}
+	if len(argv) > 1 && argv[1] == "mcp" {
+		return runMCP(context.Background(), argv[2:])
 	}
 	opts, err := parseArgs(argv[1:])
 	if err != nil {
@@ -278,6 +295,106 @@ func parseViewArgs(args []string) (arg string, help bool, err error) {
 		return "", false, errors.New("view takes exactly one session id or path")
 	}
 	return positional[0], false, nil
+}
+
+// mcpArgs is the parsed `styx mcp auth` command line (docs/mcp-remote-and-
+// oauth.md §13).
+type mcpArgs struct {
+	server  string
+	revoke  bool
+	all     bool
+	project string
+	help    bool
+}
+
+// runMCP implements `styx mcp auth`: authorize a remote OAuth server, revoke
+// a stored grant (one or all), or list every configured server read-only.
+// Exit 0 on success, 1 on an operation or audit failure, 2 on a usage error.
+func runMCP(ctx context.Context, args []string) (stdout, stderr string, exitCode int) {
+	m, err := parseMCPArgs(args)
+	if err != nil {
+		return "", fmt.Sprintf("styx: %v\n\n%s\n", err, usage), 2
+	}
+	if m.help {
+		return usage, "", 0
+	}
+	out, err := runMCPCommand(ctx, app.MCPOptions{
+		ProjectDir: m.project,
+		Server:     m.server,
+		Revoke:     m.revoke,
+		All:        m.all,
+		Stdin:      os.Stdin,
+		Stdout:     os.Stdout,
+	})
+	if err != nil {
+		code := 1
+		if app.IsUsageError(err) {
+			code = 2
+		}
+		return out, fmt.Sprintf("styx: %v\n", err), code
+	}
+	return out, "", 0
+}
+
+// parseMCPArgs parses the mcp command's arguments. Only the grammar in the
+// issue is accepted: `auth [<server> | --revoke <server> | --revoke --all]`,
+// plus `--project <dir>` and `--help`.
+func parseMCPArgs(args []string) (mcpArgs, error) {
+	var m mcpArgs
+	if len(args) == 0 {
+		return m, errors.New("usage: styx mcp auth [<server> | --revoke <server> | --revoke --all]")
+	}
+	if args[0] == "--help" || args[0] == "-h" {
+		m.help = true
+		return m, nil
+	}
+	if args[0] != "auth" {
+		return m, fmt.Errorf("unknown mcp command %q; usage: styx mcp auth [<server> | --revoke <server> | --revoke --all]", args[0])
+	}
+	var positional []string
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		name, inline, hasInline := strings.Cut(arg, "=")
+		switch name {
+		case "--help", "-h":
+			m.help = true
+		case "--revoke":
+			if hasInline {
+				return m, errors.New("--revoke takes no value; name the server as a positional argument")
+			}
+			m.revoke = true
+		case "--all":
+			if hasInline {
+				return m, errors.New("--all takes no value")
+			}
+			m.all = true
+		case "--project":
+			if hasInline {
+				m.project = inline
+				continue
+			}
+			if i+1 >= len(args) {
+				return m, errors.New("flag --project needs a value")
+			}
+			i++
+			m.project = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return m, fmt.Errorf("unknown flag or command %q", arg)
+			}
+			positional = append(positional, arg)
+		}
+	}
+	if m.help {
+		return m, nil
+	}
+	if len(positional) > 1 {
+		return m, errors.New("auth takes at most one server name")
+	}
+	if len(positional) == 1 {
+		m.server = positional[0]
+	}
+	return m, nil
 }
 
 // runUpdate implements `styx update` (§12.3): compare the running version with

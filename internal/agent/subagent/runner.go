@@ -96,6 +96,25 @@ func New(cfg Config) *Runner {
 	return &Runner{cfg: cfg, slots: slots, limit: newRunLimiter(slots), runs: map[string]context.CancelCauseFunc{}}
 }
 
+// SetRegistry replaces the session registry a run draws its preset's allowlist
+// from, so tools added mid-session (a newly authorized remote MCP server) reach
+// subagent runs too.
+func (r *Runner) SetRegistry(reg *agent.Registry) {
+	if reg == nil {
+		return
+	}
+	r.mu.Lock()
+	r.cfg.Registry = reg
+	r.mu.Unlock()
+}
+
+// registry returns the current session registry under the runner's lock.
+func (r *Runner) registry() *agent.Registry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg.Registry
+}
+
 // Concurrency reports the live dispatch counts the status bar renders
 // (docs/specialist-subagents.md §5.3): how many runs are executing, how many
 // wait behind the cap, and the cap itself. A queued dispatch has registered but
@@ -177,11 +196,12 @@ func (r *Runner) Dispatch(ctx context.Context, req agent.DispatchRequest) (strin
 	if r.cfg.Client == nil {
 		return "", errors.New("subagent: no model client is configured")
 	}
-	if r.cfg.Registry == nil {
+	registry := r.registry()
+	if registry == nil {
 		return "", errors.New("subagent: no tool registry is configured")
 	}
 
-	tools, err := r.cfg.Registry.Subset(preset.Allowlist()...)
+	tools, err := registry.Subset(preset.Allowlist()...)
 	if err != nil {
 		return "", fmt.Errorf("subagent %s: %w", preset.Name, err)
 	}

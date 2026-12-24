@@ -183,11 +183,14 @@ type Result struct {
 // the app owns a session's loop.
 type Loop struct {
 	client model.ModelClient
-	tools  *Registry
-	engine *policy.Engine
-	audit  AuditWriter
-	prompt string
-	model  string
+	// toolsMu guards tools so a mid-session authorization can swap the
+	// registry while a turn is reading it.
+	toolsMu sync.RWMutex
+	tools   *Registry
+	engine  *policy.Engine
+	audit   AuditWriter
+	prompt  string
+	model   string
 	// modelResolver, when set, overrides model at each request: it lets an
 	// operator swap models mid-session without rebuilding the loop (§3.1). Nil
 	// keeps the fixed model.
@@ -453,6 +456,25 @@ func NewLoop(client model.ModelClient, tools *Registry, engine *policy.Engine, a
 	return l
 }
 
+// SetTools replaces the loop's tool set, so a tool registered mid-session (a
+// remote MCP server's tools after the operator authorized it) is visible on
+// the next call. Nothing is admitted un-gated: every call still passes the
+// policy engine and the audit trail (§5.5).
+func (l *Loop) SetTools(tools *Registry) {
+	if tools != nil {
+		l.toolsMu.Lock()
+		l.tools = tools
+		l.toolsMu.Unlock()
+	}
+}
+
+// toolRegistry returns the tool registry in force for one lookup.
+func (l *Loop) toolRegistry() *Registry {
+	l.toolsMu.RLock()
+	defer l.toolsMu.RUnlock()
+	return l.tools
+}
+
 // Run executes the loop for one user input against a prior conversation. The
 // history is what a resumed session replays (§10.1); the loop prepends the
 // system prompt itself and never persists it.
@@ -469,7 +491,7 @@ func (l *Loop) Run(ctx context.Context, history []model.Message, input string) (
 
 	// One repair budget per run, not per model turn: a repair spans model
 	// turns — the model is told what was wrong and calls again (§4.1).
-	repairer := repair.NewRepairer(repair.NewValidator(l.tools.Descriptors()), l.maxRepairs)
+	repairer := repair.NewRepairer(repair.NewValidator(l.toolRegistry().Descriptors()), l.maxRepairs)
 
 	for turn := 1; ; turn++ {
 		if turn > l.maxTurns {
@@ -653,7 +675,7 @@ func (l *Loop) streamTurn(ctx context.Context, messages []model.Message, turn in
 	ch, err := l.client.StreamTurn(ctx, model.ModelRequest{
 		Model:    modelID,
 		Messages: messages,
-		Tools:    l.tools.Descriptors(),
+		Tools:    l.toolRegistry().Descriptors(),
 	})
 	if err != nil {
 		return turnOutput{}, err
@@ -831,7 +853,7 @@ func (l *Loop) admit(ctx context.Context, repairer *repair.Repairer, call model.
 		l.emitEvent(sessions.Event{Kind: sessions.KindToolResult, Turn: turn, Tool: call.Name, CallID: call.ID, Failure: adm.content})
 		return adm, nil
 	}
-	tool, ok := l.tools.Lookup(call.Name)
+	tool, ok := l.toolRegistry().Lookup(call.Name)
 	if !ok {
 		adm.content = fmt.Sprintf("unknown tool %q: it is not in this session's tool set", call.Name)
 		l.emitEvent(sessions.Event{Kind: sessions.KindToolResult, Turn: turn, Tool: call.Name, CallID: call.ID, Failure: adm.content})
