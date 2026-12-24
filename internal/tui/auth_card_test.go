@@ -6,6 +6,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/mobley-trent/styx-agent/internal/transcript"
 )
 
 func TestAuthorizationCardRendersDistinctly(t *testing.T) {
@@ -82,6 +85,55 @@ func TestAuthorizationCardRendersDistinctly(t *testing.T) {
 	}
 	if h.model.prompt != nil {
 		t.Error("the authorization card stayed open after the paste was submitted")
+	}
+}
+
+func TestAuthorizationCardWrapsLongURL(t *testing.T) {
+	h := newHarness(t)
+	const width = 40
+	h.update(tea.WindowSizeMsg{Width: width, Height: 24})
+	url := "https://auth.vendor.example/authorize?response_type=code&client_id=styx-cli&state=0123456789abcdef&code_challenge=abcdefghijklmnopqrstuvwxyz0123456789&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback"
+
+	h.update(PromptMsg{
+		Prompt: Prompt{
+			Kind: PromptAuthorize,
+			Auth: &AuthCard{
+				Server:   "vendor",
+				URL:      url,
+				Redirect: "http://127.0.0.1:43210/callback",
+			},
+		},
+		Reply: func(string) {},
+	})
+
+	block := h.model.promptBlock()
+	var parts []string
+	collecting := false
+	for _, line := range block {
+		plain := transcript.StripANSI(line)
+		urlLine := false
+		switch {
+		case strings.HasPrefix(plain, "│ open: "):
+			collecting = true
+			urlLine = true
+			parts = append(parts, strings.TrimPrefix(plain, "│ open: "))
+		case collecting && strings.Contains(plain, "open in browser"):
+			collecting = false
+		case collecting && strings.HasPrefix(plain, "│ "):
+			urlLine = true
+			parts = append(parts, strings.TrimPrefix(plain, "│ "))
+		}
+		if urlLine {
+			if w := lipgloss.Width(line); w > width {
+				t.Errorf("URL line renders %d columns at width %d: %q", w, width, plain)
+			}
+		}
+	}
+	if len(parts) < 2 {
+		t.Fatalf("long authorization URL was not wrapped into multiple lines:\n%s", strings.Join(block, "\n"))
+	}
+	if got := strings.Join(parts, ""); got != url {
+		t.Errorf("wrapped URL = %q, want the full URL %q", got, url)
 	}
 }
 

@@ -787,7 +787,7 @@ func (m *Model) promptBlock() []string {
 		if m.pasting {
 			lines = append(lines, "│ paste redirect URL: "+m.pasteBuf+"_")
 		} else {
-			lines = append(lines, "│ open: "+a.URL)
+			lines = append(lines, wrapAuthURLLines(a.URL, m.width)...)
 			lines = append(lines, "│ "+
 				m.styles.cardKey.Render("o")+" open in browser   "+
 				m.styles.cardKey.Render("p")+" paste redirect URL   "+
@@ -863,6 +863,38 @@ func (m *Model) promptBlock() []string {
 		m.styles.cardKey.Render("n")+" deny")
 	lines = append(lines, m.styles.card.Render("╰─"))
 	return lines
+}
+
+// wrapAuthURLLines renders the authorization card's URL over as many card
+// lines as the terminal width needs, so a long URL is fully readable instead
+// of being clipped. Continuation lines keep the card's left border.
+func wrapAuthURLLines(url string, width int) []string {
+	if width <= 0 {
+		width = defaultWidth
+	}
+	const firstPrefix = "│ open: "
+	const continuationPrefix = "│ "
+	firstWidth := lipgloss.Width(firstPrefix)
+	if width <= firstWidth {
+		return []string{firstPrefix + url}
+	}
+	lines := make([]string, 0, 1)
+	line := firstPrefix
+	lineWidth := firstWidth
+	hasText := false
+	for _, r := range url {
+		runeWidth := lipgloss.Width(string(r))
+		if hasText && lineWidth+runeWidth > width {
+			lines = append(lines, line)
+			line = continuationPrefix
+			lineWidth = lipgloss.Width(continuationPrefix)
+			hasText = false
+		}
+		line += string(r)
+		lineWidth += runeWidth
+		hasText = true
+	}
+	return append(lines, line)
 }
 
 // riskText names the card's risk class and prompt reason (§9.3).
