@@ -29,7 +29,7 @@ const DefaultWindow = 5 * time.Minute
 type Card struct {
 	// Server is the configured server's name.
 	Server string
-	// Endpoint is the MCP endpoint's host.
+	// Endpoint is the MCP endpoint's URL.
 	Endpoint string
 	// Issuer is the authorization server's issuer identifier.
 	Issuer string
@@ -41,8 +41,6 @@ type Card struct {
 	Redirect string
 	// Deadline is when the five-minute window closes.
 	Deadline time.Time
-	// TokenPath is where the grant will be stored.
-	TokenPath string
 }
 
 // ActionKind is one operator input on the authorization card.
@@ -213,14 +211,13 @@ func (f *Flow) run(ctx context.Context) error {
 		requestedScopes = append([]string(nil), scopes...)
 		deadline := time.Now().Add(f.window())
 		card := Card{
-			Server:    f.Server,
-			Endpoint:  f.URL,
-			Issuer:    preIssuer,
-			Scopes:    scopes,
-			URL:       args.URL,
-			Redirect:  redirectURL,
-			Deadline:  deadline,
-			TokenPath: f.Store.Path(f.Server, f.URL),
+			Server:   f.Server,
+			Endpoint: f.URL,
+			Issuer:   preIssuer,
+			Scopes:   scopes,
+			URL:      args.URL,
+			Redirect: redirectURL,
+			Deadline: deadline,
 		}
 		actions, closeCard, err := f.Card.Show(card)
 		if err != nil {
@@ -507,22 +504,31 @@ func tokenScopes(tok *oauth2.Token) []string {
 	return nil
 }
 
+// retrieveReason renders an oauth2.RetrieveError without echoing a response
+// body that could carry a credential (§6). It reports false for other errors.
+func retrieveReason(err error) (string, bool) {
+	var retrieve *oauth2.RetrieveError
+	if !errors.As(err, &retrieve) {
+		return "", false
+	}
+	if retrieve.ErrorCode != "" {
+		msg := "oauth2: " + retrieve.ErrorCode
+		if retrieve.ErrorDescription != "" {
+			msg += ": " + retrieve.ErrorDescription
+		}
+		return msg, true
+	}
+	if retrieve.Response != nil {
+		return fmt.Sprintf("the token endpoint answered HTTP %d", retrieve.Response.StatusCode), true
+	}
+	return "the token endpoint refused the request", true
+}
+
 // safeFlowError renders a flow error without echoing a token or a token
 // response body (§6).
 func safeFlowError(err error) error {
-	var retrieve *oauth2.RetrieveError
-	if errors.As(err, &retrieve) {
-		if retrieve.ErrorCode != "" {
-			msg := "oauth2: " + retrieve.ErrorCode
-			if retrieve.ErrorDescription != "" {
-				msg += ": " + retrieve.ErrorDescription
-			}
-			return errors.New(msg)
-		}
-		if retrieve.Response != nil {
-			return fmt.Errorf("the token endpoint answered HTTP %d", retrieve.Response.StatusCode)
-		}
-		return errors.New("the token endpoint refused the request")
+	if reason, ok := retrieveReason(err); ok {
+		return errors.New(reason)
 	}
 	return err
 }

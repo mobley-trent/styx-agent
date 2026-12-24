@@ -63,16 +63,13 @@ func (h *Harness) recordAuth(entry audit.AuthEntry) error {
 type tuiAuthCard struct{ h *Harness }
 
 func (c tuiAuthCard) Show(card mcpauth.Card) (<-chan mcpauth.Action, func(), error) {
-	if c.h == nil {
-		return nil, nil, errors.New("an authorization needs an interactive terminal; run styx mcp auth " + card.Server)
-	}
 	c.h.mu.Lock()
 	ask := c.h.ask
 	c.h.mu.Unlock()
 	if ask == nil {
 		return nil, nil, errors.New("an authorization needs an interactive terminal; run styx mcp auth " + card.Server)
 	}
-	actions := make(chan mcpauth.Action, 2)
+	actions := make(chan mcpauth.Action, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		choice, err := c.h.askOperator(ctx, tui.Prompt{
@@ -156,14 +153,12 @@ func (h *Harness) mcpServerInfo(s config.MCPServer, statuses map[string]mcpclien
 	if s.IsHTTP() {
 		switch s.Auth {
 		case config.AuthOAuth:
-			if h.mcpAuth != nil {
-				if meta, err := h.mcpAuth.Info(s.Name, s.URL); err == nil {
-					info.Auth = string(meta.State)
-					info.Issuer = meta.Issuer
-					info.Scopes = meta.Scopes
-					info.Expiry = meta.Expiry
-					info.TokenPath = meta.Path
-				}
+			if meta, err := h.mcpAuth.Info(s.Name, s.URL); err == nil {
+				info.Auth = string(meta.State)
+				info.Issuer = meta.Issuer
+				info.Scopes = meta.Scopes
+				info.Expiry = meta.Expiry
+				info.TokenPath = meta.Path
 			}
 		case config.AuthBearer:
 			info.Auth = "bearer"
@@ -221,7 +216,7 @@ func (h *Harness) mcpPanelText() string {
 	return b.String()
 }
 
-// mcpStatusLabel renders a server's status for the panel and CLI listing.
+// mcpStatusLabel renders a server's lifecycle status for the panel.
 func mcpStatusLabel(info MCPServerInfo) string {
 	if info.Disabled {
 		return "disabled"
@@ -270,20 +265,29 @@ func (h *Harness) configuredMCP(name string) (config.MCPServer, bool) {
 	return config.MCPServer{}, false
 }
 
+// findOAuthMCPServer finds a configured server that can hold an OAuth grant.
+// The error is a UsageError, so the CLI maps it to exit code 2.
+func findOAuthMCPServer(servers []config.MCPServer, name string) (config.MCPServer, error) {
+	for _, s := range servers {
+		if s.Name != name {
+			continue
+		}
+		if !s.IsHTTP() || s.Auth != config.AuthOAuth {
+			return s, UsageError{Message: fmt.Sprintf("server %q is not an OAuth remote server (auth: %s); only an auth: %s HTTP server needs authorization", name, s.Auth, config.AuthOAuth)}
+		}
+		return s, nil
+	}
+	return config.MCPServer{}, UsageError{Message: fmt.Sprintf("no MCP server named %q in the config", name)}
+}
+
 // startMCPAuthorize starts an operator-initiated authorization for one server
 // (docs/mcp-remote-and-oauth.md §5, §7). The flow runs on its own goroutine,
 // because it waits on a card the TUI's update loop paints; it returns at once,
 // and the lifecycle event reports the outcome.
 func (h *Harness) startMCPAuthorize(name string) (string, error) {
-	srv, ok := h.configuredMCP(name)
-	if !ok {
-		return "", fmt.Errorf("no MCP server named %q in the config", name)
-	}
-	if !srv.IsHTTP() || srv.Auth != config.AuthOAuth {
-		return "", fmt.Errorf("server %q is not an OAuth remote server; only an auth: %s HTTP server needs authorization", name, config.AuthOAuth)
-	}
-	if h.mcpAuth == nil {
-		return "", errors.New("no authorization store is available")
+	srv, err := findOAuthMCPServer(h.Config.MCP.Servers, name)
+	if err != nil {
+		return "", err
 	}
 	go h.runMCPAuthorize(context.Background(), srv)
 	return fmt.Sprintf("authorizing %s: follow the authorization card (open the URL or paste the redirect)", name), nil
@@ -406,15 +410,9 @@ func (h *Harness) confirmRevoke(text string) (bool, error) {
 // (docs/mcp-remote-and-oauth.md §9). Revocation is local: the token remains
 // valid at the issuer until it expires or is revoked there.
 func (h *Harness) revokeMCP(name string) (string, error) {
-	srv, ok := h.configuredMCP(name)
-	if !ok {
-		return "", fmt.Errorf("no MCP server named %q in the config", name)
-	}
-	if !srv.IsHTTP() || srv.Auth != config.AuthOAuth {
-		return "", fmt.Errorf("server %q has no stored OAuth authorization (auth: %s)", name, srv.Auth)
-	}
-	if h.mcpAuth == nil {
-		return "", errors.New("no authorization store is available")
+	srv, err := findOAuthMCPServer(h.Config.MCP.Servers, name)
+	if err != nil {
+		return "", err
 	}
 	info, err := h.mcpAuth.Info(srv.Name, srv.URL)
 	if err != nil {
@@ -439,9 +437,6 @@ func (h *Harness) revokeMCP(name string) (string, error) {
 // revokeAllMCP deletes every stored MCP authorization for the user after
 // confirmation, audited (docs/mcp-remote-and-oauth.md §9).
 func (h *Harness) revokeAllMCP() (string, error) {
-	if h.mcpAuth == nil {
-		return "", errors.New("no authorization store is available")
-	}
 	yes, err := h.confirmRevoke("revoke every stored MCP authorization for this user? (local only: tokens stay valid at their issuers until they expire or are revoked there)")
 	if err != nil {
 		return "", err

@@ -484,19 +484,8 @@ func (s *storeSource) refresh(f *tokenFile) (*tokenFile, *oauth2.Token, error) {
 // refreshReason renders a refresh failure without echoing a response body that
 // could carry a credential (§6).
 func refreshReason(err error) string {
-	var retrieve *oauth2.RetrieveError
-	if errors.As(err, &retrieve) {
-		if retrieve.ErrorCode != "" {
-			msg := "oauth2: " + retrieve.ErrorCode
-			if retrieve.ErrorDescription != "" {
-				msg += ": " + retrieve.ErrorDescription
-			}
-			return msg
-		}
-		if retrieve.Response != nil {
-			return fmt.Sprintf("the token endpoint answered HTTP %d", retrieve.Response.StatusCode)
-		}
-		return "the token endpoint refused the request"
+	if reason, ok := retrieveReason(err); ok {
+		return reason
 	}
 	return err.Error()
 }

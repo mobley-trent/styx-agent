@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -33,8 +32,8 @@ type MCPOptions struct {
 	Revoke bool
 	// All revokes every stored authorization for the user (needs Revoke).
 	All bool
-	// Stdin is the operator's input for the authorization card and pasted
-	// redirect URL. Nil uses os.Stdin.
+	// Stdin is the operator's input for the authorization card, pasted
+	// redirect URL, and revocation confirmation. Nil uses os.Stdin.
 	Stdin io.Reader
 	// Stdout receives the authorization card. Nil uses os.Stdout.
 	Stdout io.Writer
@@ -79,15 +78,6 @@ func MCP(ctx context.Context, opts MCPOptions) (string, error) {
 		return "", UsageError{Message: err.Error()}
 	}
 
-	find := func(name string) (config.MCPServer, bool) {
-		for _, s := range cfg.MCP.Servers {
-			if s.Name == name {
-				return s, true
-			}
-		}
-		return config.MCPServer{}, false
-	}
-
 	if opts.All && (!opts.Revoke || opts.Server != "") {
 		return "", UsageError{Message: "usage: styx mcp auth [<server> | --revoke <server> | --revoke --all]"}
 	}
@@ -102,9 +92,10 @@ func MCP(ctx context.Context, opts MCPOptions) (string, error) {
 		return mcpListing(cfg, store), nil
 	}
 
-	// Revocation asks for confirmation before touching the trail or deleting a
-	// grant (§9). The probe store reads grant metadata without an audit hook.
-	var revokeSrv config.MCPServer
+	// Validate the target and ask for revocation confirmation before touching
+	// the audit trail or deleting a grant (§9).
+	var target config.MCPServer
+	revokeAll := false
 	if opts.Revoke {
 		if opts.All {
 			yes, err := confirmRevokeCLI(stdin, stdout, "revoke every stored MCP authorization for this user? (local only: tokens stay valid at their issuers until they expire or are revoked there)")
@@ -114,13 +105,11 @@ func MCP(ctx context.Context, opts MCPOptions) (string, error) {
 			if !yes {
 				return "", errors.New("revocation cancelled; nothing was deleted")
 			}
+			revokeAll = true
 		} else {
-			srv, ok := find(opts.Server)
-			if !ok {
-				return "", UsageError{Message: fmt.Sprintf("no MCP server named %q in the config", opts.Server)}
-			}
-			if !srv.IsHTTP() || srv.Auth != config.AuthOAuth {
-				return "", UsageError{Message: fmt.Sprintf("server %q has no stored OAuth authorization (auth: %s)", srv.Name, srv.Auth)}
+			srv, err := findOAuthMCPServer(cfg.MCP.Servers, opts.Server)
+			if err != nil {
+				return "", err
 			}
 			probe := mcpauth.NewStore(projectDir, mcpauth.WithClock(now))
 			info, err := probe.Info(srv.Name, srv.URL)
@@ -137,8 +126,17 @@ func MCP(ctx context.Context, opts MCPOptions) (string, error) {
 			if !yes {
 				return "", errors.New("revocation cancelled; nothing was deleted")
 			}
-			revokeSrv = srv
+			target = srv
 		}
+	} else {
+		srv, err := findOAuthMCPServer(cfg.MCP.Servers, opts.Server)
+		if err != nil {
+			return "", err
+		}
+		if f, ok := stdin.(*os.File); ok && !term.IsTerminal(f.Fd()) {
+			return "", errors.New("styx mcp auth needs an interactive terminal")
+		}
+		target = srv
 	}
 
 	// Authorize and revoke both write auth audit entries; when the trail
@@ -152,7 +150,7 @@ func MCP(ctx context.Context, opts MCPOptions) (string, error) {
 	store := mcpauth.NewStore(projectDir, mcpauth.WithClock(now), mcpauth.WithAudit(auditFn))
 
 	if opts.Revoke {
-		if opts.All {
+		if revokeAll {
 			revoked, err := store.RevokeAll()
 			if err != nil {
 				return fmt.Sprintf("revoked %d stored MCP authorization(s)\n", len(revoked)), err
@@ -162,47 +160,28 @@ func MCP(ctx context.Context, opts MCPOptions) (string, error) {
 			}
 			return fmt.Sprintf("revoked %d stored MCP authorization(s) (local only: tokens stay valid at their issuers until they expire or are revoked there)\n", len(revoked)), nil
 		}
-		info, err := store.Revoke(revokeSrv.Name, revokeSrv.URL)
-		if err != nil {
-			msg := fmt.Sprintf("revoked the stored authorization for %s", revokeSrv.Name)
-			if info.State != mcpauth.StateNone && info.Path != "" {
-				msg += " (deleted " + info.Path + ")"
-			}
-			return msg + "\n", err
+		if _, err := store.Revoke(target.Name, target.URL); err != nil {
+			return "", err
 		}
-		return fmt.Sprintf("revoked the stored authorization for %s (local only: the token stays valid at the issuer until it expires or is revoked there)\n", revokeSrv.Name), nil
-	}
-
-	srv, ok := find(opts.Server)
-	if !ok {
-		return "", UsageError{Message: fmt.Sprintf("no MCP server named %q in the config", opts.Server)}
-	}
-	if !srv.IsHTTP() {
-		return "", UsageError{Message: fmt.Sprintf("server %q is not an HTTP server; only a remote OAuth server needs authorization", srv.Name)}
-	}
-	if srv.Auth != config.AuthOAuth {
-		return "", UsageError{Message: fmt.Sprintf("server %q uses auth: %s, not oauth; it has no authorization flow", srv.Name, srv.Auth)}
-	}
-	if f, ok := stdin.(*os.File); ok && !term.IsTerminal(f.Fd()) {
-		return "", errors.New("styx mcp auth needs an interactive terminal")
+		return fmt.Sprintf("revoked the stored authorization for %s (local only: the token stays valid at the issuer until it expires or is revoked there)\n", target.Name), nil
 	}
 
 	flow := mcpauth.Flow{
 		Store:    store,
-		Server:   srv.Name,
-		URL:      srv.URL,
-		ClientID: srv.ClientID,
+		Server:   target.Name,
+		URL:      target.URL,
+		ClientID: target.ClientID,
 		Card:     cliAuthCard{in: stdin, out: stdout, open: open},
 	}
 	if err := flow.Authorize(ctx); err != nil {
 		return "", err
 	}
-	info, err := store.Info(srv.Name, srv.URL)
+	info, err := store.Info(target.Name, target.URL)
 	if err != nil {
-		return fmt.Sprintf("authorized %s\n", srv.Name), nil
+		return fmt.Sprintf("authorized %s\n", target.Name), nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "authorized %s", srv.Name)
+	fmt.Fprintf(&b, "authorized %s", target.Name)
 	if info.Issuer != "" {
 		b.WriteString(": issuer " + info.Issuer)
 	}
@@ -303,8 +282,7 @@ type cliAuthCard struct {
 func (c cliAuthCard) Show(card mcpauth.Card) (<-chan mcpauth.Action, func(), error) {
 	actions := make(chan mcpauth.Action, 2)
 	done := make(chan struct{})
-	var once sync.Once
-	closeFn := func() { once.Do(func() { close(done) }) }
+	closeFn := func() { close(done) }
 
 	scopes := strings.Join(card.Scopes, " ")
 	if scopes == "" {
@@ -322,7 +300,6 @@ func (c cliAuthCard) Show(card mcpauth.Card) (<-chan mcpauth.Action, func(), err
 
 	go func() {
 		scanner := bufio.NewScanner(c.in)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			select {

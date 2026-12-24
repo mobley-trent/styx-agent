@@ -456,10 +456,22 @@ func (m *Manager) watch(server string, session *mcp.ClientSession) {
 	m.fail(server, detail)
 }
 
+// authRequiredHint is the fix both the lifecycle detail and the tool error
+// name for an un-authorized server (§5, §9, §13).
+func authRequiredHint(server string) string {
+	return fmt.Sprintf("run styx mcp auth %s or use /mcp to authorize it", server)
+}
+
+// authRequiredError is the tool error for an un-authorized server. It names
+// the fix, never starts a flow, and never carries a credential (ADR-0020).
+func authRequiredError(server string) error {
+	return fmt.Errorf("mcp server %q needs authorization; %s; its tools are unavailable", server, authRequiredHint(server))
+}
+
 // authRequired records a server that needs an operator-authorized grant and
 // names the fix (§5, §9, §13).
 func (m *Manager) authRequired(server, stage string, err error) {
-	m.setTerminal(server, StatusAuthRequired, fmt.Sprintf("%s: %v; the server needs authorization: run styx mcp auth %s or use /mcp to authorize it", stage, err, server))
+	m.setTerminal(server, StatusAuthRequired, fmt.Sprintf("%s: %v; the server needs authorization: %s", stage, err, authRequiredHint(server)))
 }
 
 // MarkAuthFailed records that an authorization flow for this server was
@@ -593,7 +605,7 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 		// An authorization state is actionable, not retryable: the fix is the
 		// operator's command, so nothing reconnects on its behalf (§5, §9).
 		if st.Status == StatusAuthRequired {
-			return "", fmt.Errorf("mcp server %q needs authorization; run \"styx mcp auth %s\" or use /mcp to authorize it; its tools are unavailable", server, server)
+			return "", authRequiredError(server)
 		}
 		if st.Status == StatusAuthFailed {
 			return "", fmt.Errorf("mcp server %q could not be authorized: %s", server, st.Detail)
@@ -627,12 +639,12 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 		// `styx mcp auth <server>` (ADR-0020, §9).
 		if errors.Is(err, ErrAuthRequired) {
 			m.authRequired(server, "call", err)
-			return "", fmt.Errorf("mcp server %q needs authorization; run \"styx mcp auth %s\" or use /mcp to authorize it; its tools are unavailable", server, server)
+			return "", authRequiredError(server)
 		}
 		if m.remote != nil {
 			if authErr := m.remote.AuthError(server); authErr != nil {
 				m.authRequired(server, "call", authErr)
-				return "", fmt.Errorf("mcp server %q needs authorization; run \"styx mcp auth %s\" or use /mcp to authorize it; its tools are unavailable", server, server)
+				return "", authRequiredError(server)
 			}
 		}
 		if errors.Is(err, mcp.ErrConnectionClosed) {
