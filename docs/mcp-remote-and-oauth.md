@@ -183,11 +183,14 @@ make "read one file" wait behind an OAuth flow.
 
 The flow starts only from an explicit operator action:
 
-- `/mcp` → select a server → *authorize*, or
+- `/mcp authorize <server>` in a session, or
 - `styx mcp auth <server>` before the session (the only route in `-n`, §8).
 
-Neither exists yet: they are the OAuth step (§6–§7). Until they do, a 401 leaves the server
-`auth_required` for the life of the process, and §9 says what that reads like.
+The `/mcp` panel lists every configured server and its authorization state, and also accepts
+`/mcp revoke <server>` and `/mcp revoke --all`. A 401 with no flow in progress leaves the server
+`auth_required` for the life of the process; §9 says what the lifecycle detail and tool error read
+like. Completing either command runs the flow of §6–§7, stores and audits the grant, then re-discovers
+the server so its tools register.
 
 Two consequences, both intended:
 
@@ -291,9 +294,10 @@ authorization URL is shown on an **authorization card** in the live region:
 the operator is not there (ADR-0007). Concretely:
 
 - No usable stored token → the server comes up `auth_required`, with a lifecycle event, and tool
-  calls return an error saying the server needs authorization and that styx cannot authorize it yet
-  (`styx mcp auth` arrives with the OAuth step). **The run proceeds**; it is not refused, and it is
-  not made unusable by one un-authorized server.
+  calls return an error saying the server needs authorization and naming the fix: run
+  `styx mcp auth <server>` or use `/mcp` to authorize it. **The run proceeds**; it is not refused,
+  and it is not made unusable by one un-authorized server. `-n` never starts a flow itself;
+  `styx mcp auth <server>` before the run is the only way to authorize it.
 - A refresh token is still used, because that grant was authorized when a human completed the flow;
   spending a refresh token is not a new authorization. A failed refresh is a tool-level error.
 - `auth: bearer` works headless with the environment variable set, which is the intended way to run a
@@ -308,18 +312,18 @@ the operator is not there (ADR-0007). Concretely:
 Remote failures join the taxonomy stdio already has, with two states added because auth is an
 actionable fact rather than a failure.
 
-**What the transport branch ships, and what waits.** The two states exist and the messages that
-report them are final; the actions behind them do not exist yet. The `/mcp` view, `styx mcp auth
-<server>`, the token store, and the OAuth flow itself (§5–§7) are the next step of this work. On
-this branch an `auth_required` server stays that way, and both the lifecycle event and the tool
-error say so: the server needs authorization and styx cannot authorize it yet. A server that takes a
-static token (`auth: bearer`) is authorized today, through the variable `token_env` names.
+**What is implemented.** The two states exist, and the actions behind them exist too: the `/mcp`
+view, `styx mcp auth <server>`, the token store, the OAuth flow (§5–§7), and revocation. A server
+that answers 401 or 403 with no usable grant comes up `auth_required`. Its lifecycle detail and the
+tool error name the fix: run `styx mcp auth <server>` or use `/mcp` to authorize it. Nothing starts
+a flow from a session or a tool call (ADR-0020). A server that takes a static token (`auth: bearer`)
+is authorized through the variable `token_env` names.
 
 | State | Means | Operator sees | Model sees |
 |---|---|---|---|
 | `connecting` | dialing, TLS, initialize | status line | nothing yet |
 | `ready` | connected, tools registered | tool count | the tools |
-| `auth_required` | reachable, request rejected with 401/403, no usable token | lifecycle event naming the server | tool error: the server needs authorization and styx cannot authorize it yet |
+| `auth_required` | reachable, request rejected with 401/403, no usable token | lifecycle event naming the server and the fix | tool error naming the fix: `styx mcp auth <server>` or `/mcp` |
 | `auth_failed` | styx could not assemble the credential, or the flow was cancelled, timed out, or refused | the reason | tool error naming the state |
 | `failed` | could not connect, TLS refused, DNS failed, a refresh failed, or the connection dropped mid-session | lifecycle event with the reason | tool error naming the server and the reason; the next call attempts one foreground reconnect |
 | `closed` | the harness shut the server down cleanly | lifecycle event | the tools are gone with the session |
@@ -338,21 +342,25 @@ Rules that hold across the table:
 - **Errors carry no secrets.** The state and reason name the server and the host. They never include
   a header, a token, or a response body that could contain one.
 
-**Revocation** — part of the OAuth step, and none of it exists on this branch yet.
+**Revocation** is part of the same operator surface.
 
 - `styx mcp auth --revoke <server>` deletes that project's stored authorization; `--revoke --all`
-  deletes every stored MCP authorization for the user. Both ask for confirmation, because a grant
-  that is silently gone is the kind of surprise this repo's posture forbids in the other direction.
-- Deletion is **audited** (server, issuer, scopes, timestamp) before the file is removed. An
+  deletes every stored MCP authorization for the user. Both ask for confirmation on stdout and
+  accept only `y` or `yes`; a decline exits 1 and deletes nothing. A missing grant or unknown server
+  fails as an operation or usage error before any confirmation is asked.
+- Deletion is **audited** (server, issuer, scopes, expiry) before the file is removed. An
   authorization whose audit entry cannot be written is refused and no token is stored — audit stays
   fail-closed. A revocation whose audit entry fails still deletes (deletion is the safe direction)
   and says so loudly, rather than keeping a token to protect a record.
-- `/mcp` → *revoke* does the same thing interactively.
+- `/mcp revoke <server>` and `/mcp revoke --all` do the same thing interactively through a
+  confirmation card, which is separate from a permission prompt. A decline or dismissal deletes
+  nothing.
 - **Revocation is local.** Deleting the file ends styx's use of the token. The token itself remains
-  valid at the issuer until it expires or is revoked there, and the documentation says that in those
-  words. styx has no relationship with the issuer's management API and will not claim one.
-- A revoked or expired token surfaces as `expired`/`auth_required` on the next call or in `/mcp`, not
-  as a mysterious tool failure: the 401 is what produces the state.
+  valid at the issuer until it expires or is revoked there, and the CLI and `/mcp` output say so.
+  styx has no relationship with the issuer's management API and will not claim one.
+- A revoked or expired token surfaces as `none`/`expired` in the listing and `/mcp` panel, or as
+  `auth_required` on the next call, not as a mysterious tool failure: the 401 is what produces the
+  state.
 
 ## 10. The endpoint is infrastructure, never a target
 
