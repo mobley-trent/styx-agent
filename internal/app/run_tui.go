@@ -109,15 +109,7 @@ func runTUI(ctx context.Context, h *Harness) error {
 		_ = tui.WriteBanner(h.out, width, h.Version)
 	}
 
-	model := tui.New(tui.Config{
-		Status:    func() tui.Status { return h.Status(turns.active()) },
-		Submit:    submit,
-		Clear:     h.ClearConversation,
-		Command:   h.command,
-		Commands:  h.commandInfos,
-		Theme:     h.themePreference,
-		Interrupt: turns.interrupt,
-	})
+	model := tui.New(h.tuiConfig(turns, submit))
 
 	program = tea.NewProgram(model, tea.WithContext(runCtx))
 	h.setUI(pumpMessages(runCtx, func(ev sessions.Event) { program.Send(tui.EventMsg{Event: ev}) }))
@@ -138,6 +130,20 @@ func runTUI(ctx context.Context, h *Harness) error {
 		return err
 	}
 	return nil
+}
+
+// tuiConfig builds the TUI configuration for one interactive session.
+func (h *Harness) tuiConfig(turns *turnRunner, submit func(string)) tui.Config {
+	return tui.Config{
+		Status:      func() tui.Status { return h.Status(turns.active()) },
+		Submit:      submit,
+		Clear:       h.ClearConversation,
+		Command:     h.command,
+		Commands:    h.commandInfos,
+		Theme:       h.themePreference,
+		Interrupt:   turns.interrupt,
+		OpenBrowser: openURL,
+	}
 }
 
 // terminalWidth reports the width of the terminal behind the harness's output.

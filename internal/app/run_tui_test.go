@@ -15,6 +15,29 @@ import (
 // down the program's context or leak into the next turn
 // (docs/tui-parity.md §5).
 
+func TestTUIConfigWiresBrowserOpener(t *testing.T) {
+	previous := openURL
+	t.Cleanup(func() { openURL = previous })
+	var opened string
+	openURL = func(raw string) error {
+		opened = raw
+		return nil
+	}
+
+	h := &Harness{}
+	cfg := h.tuiConfig(&turnRunner{}, func(string) {})
+	if cfg.OpenBrowser == nil {
+		t.Fatal("tui.Config.OpenBrowser is nil; pressing o on the authorization card would do nothing")
+	}
+	const authURL = "https://auth.vendor.example/authorize?state=abc"
+	if err := cfg.OpenBrowser(authURL); err != nil {
+		t.Fatalf("OpenBrowser() = %v", err)
+	}
+	if opened != authURL {
+		t.Errorf("OpenBrowser received %q, want %q", opened, authURL)
+	}
+}
+
 func TestTurnRunnerRunsOneTurnAtATime(t *testing.T) {
 	turns := &turnRunner{}
 	release := make(chan struct{})
