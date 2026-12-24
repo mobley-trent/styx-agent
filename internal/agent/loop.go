@@ -453,6 +453,16 @@ func NewLoop(client model.ModelClient, tools *Registry, engine *policy.Engine, a
 	return l
 }
 
+// SetTools replaces the loop's tool set, so a tool registered mid-session (a
+// remote MCP server's tools after the operator authorized it) is visible on
+// the next call. Nothing is admitted un-gated: every call still passes the
+// policy engine and the audit trail (§5.5).
+func (l *Loop) SetTools(tools *Registry) {
+	if tools != nil {
+		l.tools = tools
+	}
+}
+
 // Run executes the loop for one user input against a prior conversation. The
 // history is what a resumed session replays (§10.1); the loop prepends the
 // system prompt itself and never persists it.

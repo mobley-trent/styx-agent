@@ -99,6 +99,12 @@ func commandRegistry() []commandSpec {
 			run:   (*Harness).modeCommand,
 		},
 		{
+			name:  "mcp",
+			usage: "/mcp [authorize <server> | revoke <server> | revoke --all]",
+			desc:  "list MCP servers, or authorize or revoke a remote server's grant",
+			run:   (*Harness).mcpCommand,
+		},
+		{
 			name:    "resume",
 			usage:   "/resume [id]",
 			desc:    "list past sessions, or restore one",

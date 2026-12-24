@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -74,6 +75,10 @@ type Server struct {
 	URL string
 	// TokenEnv names the environment variable holding a bearer token (http).
 	TokenEnv string
+	// OAuth is the authorization handler for an oauth remote server; nil for
+	// bearer, none, or stdio. It hands out a stored oauth2.TokenSource and
+	// never starts a flow from a session (ADR-0020).
+	OAuth auth.OAuthHandler
 	// Timeout is one request's budget (http).
 	Timeout time.Duration
 	// ConnectTimeout bounds dialing, TLS, and initialize (http).
@@ -191,7 +196,7 @@ type Manager struct {
 	sessions     map[string]*mcp.ClientSession
 	statuses     map[string]ServerStatus
 	tools        []Tool
-	closing      map[string]bool
+	closing      map[*mcp.ClientSession]bool
 	requestNoted map[string]bool
 
 	emit          func(Event)
@@ -252,7 +257,7 @@ func New(opts ...Option) *Manager {
 		servers:       map[string]Server{},
 		sessions:      map[string]*mcp.ClientSession{},
 		statuses:      map[string]ServerStatus{},
-		closing:       map[string]bool{},
+		closing:       map[*mcp.ClientSession]bool{},
 		requestNoted:  map[string]bool{},
 		emit:          func(Event) {},
 		httpConnector: httpConnector.Connect,
@@ -438,7 +443,7 @@ func (m *Manager) watch(server string, session *mcp.ClientSession) {
 	err := session.Wait()
 
 	m.mu.Lock()
-	if m.closing[server] {
+	if m.closing[session] {
 		m.mu.Unlock()
 		return
 	}
@@ -451,10 +456,41 @@ func (m *Manager) watch(server string, session *mcp.ClientSession) {
 	m.fail(server, detail)
 }
 
-// authRequired records a server that needs a grant styx cannot obtain yet
-// (§5, §9).
+// authRequired records a server that needs an operator-authorized grant and
+// names the fix (§5, §9, §13).
 func (m *Manager) authRequired(server, stage string, err error) {
-	m.setTerminal(server, StatusAuthRequired, fmt.Sprintf("%s: %v; the server needs authorization and styx cannot authorize it yet", stage, err))
+	m.setTerminal(server, StatusAuthRequired, fmt.Sprintf("%s: %v; the server needs authorization: run styx mcp auth %s or use /mcp to authorize it", stage, err, server))
+}
+
+// MarkAuthFailed records that an authorization flow for this server was
+// cancelled, timed out, or refused (§7, §9).
+func (m *Manager) MarkAuthFailed(server, detail string) {
+	m.setTerminal(server, StatusAuthFailed, detail)
+}
+
+// Reconnect drops a server's current connection and starts it again from its
+// configured entry, so a newly stored grant registers the tools it was hiding
+// behind a 401 (§7, §9). It reports false for a server this manager does not
+// know.
+func (m *Manager) Reconnect(ctx context.Context, server string) bool {
+	m.mu.Lock()
+	srv, known := m.servers[server]
+	session := m.sessions[server]
+	if !known {
+		m.mu.Unlock()
+		return false
+	}
+	if session != nil {
+		m.closing[session] = true
+		delete(m.sessions, server)
+	}
+	m.tools = removeServerTools(m.tools, server)
+	m.mu.Unlock()
+	if session != nil {
+		_ = session.Close()
+	}
+	m.startOne(ctx, srv)
+	return true
 }
 
 // fail records a server as failed and reports it once.
@@ -479,9 +515,19 @@ func (m *Manager) setTerminal(server string, status Status, detail string) {
 		return
 	}
 	m.statuses[server] = ServerStatus{Name: server, Status: status, Detail: detail}
-	delete(m.sessions, server)
+	// Mark the dropped session as closing before deleting it, so its watch
+	// goroutine does not later overwrite this actionable state with a plain
+	// failure when Wait returns.
+	stale := m.sessions[server]
+	if stale != nil {
+		m.closing[stale] = true
+		delete(m.sessions, server)
+	}
 	m.tools = removeServerTools(m.tools, server)
 	m.mu.Unlock()
+	if stale != nil {
+		_ = stale.Close()
+	}
 
 	m.emitEvent(Event{Server: server, Status: status, Detail: detail})
 }
@@ -547,7 +593,7 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 		// An authorization state is actionable, not retryable: the fix is the
 		// operator's command, so nothing reconnects on its behalf (§5, §9).
 		if st.Status == StatusAuthRequired {
-			return "", fmt.Errorf("mcp server %q needs authorization and styx cannot authorize it yet; its tools are unavailable", server)
+			return "", fmt.Errorf("mcp server %q needs authorization; run \"styx mcp auth %s\" or use /mcp to authorize it; its tools are unavailable", server, server)
 		}
 		if st.Status == StatusAuthFailed {
 			return "", fmt.Errorf("mcp server %q could not be authorized: %s", server, st.Detail)
@@ -576,6 +622,19 @@ func (m *Manager) Call(ctx context.Context, server, tool string, args map[string
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 	if err != nil {
+		// A mid-session 401 or 403 moves the server to auth_required without
+		// starting a flow: the operator authorizes through /mcp or
+		// `styx mcp auth <server>` (ADR-0020, §9).
+		if errors.Is(err, ErrAuthRequired) {
+			m.authRequired(server, "call", err)
+			return "", fmt.Errorf("mcp server %q needs authorization; run \"styx mcp auth %s\" or use /mcp to authorize it; its tools are unavailable", server, server)
+		}
+		if m.remote != nil {
+			if authErr := m.remote.AuthError(server); authErr != nil {
+				m.authRequired(server, "call", authErr)
+				return "", fmt.Errorf("mcp server %q needs authorization; run \"styx mcp auth %s\" or use /mcp to authorize it; its tools are unavailable", server, server)
+			}
+		}
 		if errors.Is(err, mcp.ErrConnectionClosed) {
 			m.fail(server, fmt.Sprintf("the server disconnected during %s", tool))
 			return "", fmt.Errorf("mcp server %q is no longer connected (it crashed or disconnected); its tools are unavailable", server)
@@ -754,10 +813,10 @@ func (m *Manager) Close() error {
 	for k, v := range m.sessions {
 		sessions[k] = v
 	}
-	m.sessions = map[string]*mcp.ClientSession{}
-	for _, name := range names {
-		m.closing[name] = true
+	for _, session := range m.sessions {
+		m.closing[session] = true
 	}
+	m.sessions = map[string]*mcp.ClientSession{}
 	m.mu.Unlock()
 
 	var errs []error

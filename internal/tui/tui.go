@@ -133,6 +133,9 @@ type Config struct {
 	Interrupt func()
 	// Quit is called when the user asks to leave.
 	Quit func()
+	// OpenBrowser opens the authorization card's URL in the operator's
+	// browser when they press o. Nil leaves the URL for the operator to copy.
+	OpenBrowser func(url string) error
 }
 
 // EventMsg carries one session event into the UI (§4.3).
@@ -154,6 +157,15 @@ const (
 	// operator-pinned image whose signature was waived
 	// (docs/sandbox-image.md §7).
 	PromptUnverified PromptKind = "unverified-image"
+	// PromptAuthorize is the authorization card that starts a remote MCP
+	// server's grant (docs/mcp-remote-and-oauth.md §7). It is not a permission
+	// prompt: no policy verdict produced it and it authorizes a server, not a
+	// call, so it renders distinctly.
+	PromptAuthorize PromptKind = "authorize"
+	// PromptConfirm asks a yes/no question about a destructive local action
+	// that is not a tool call (revoking a stored MCP authorization). No policy
+	// verdict produced it, so it is not a permission prompt.
+	PromptConfirm PromptKind = "confirm"
 )
 
 // Prompt choices. They are the strings the app maps back onto the loop's
@@ -174,6 +186,15 @@ const (
 	ChoiceAcceptRest = "accept-rest"
 	// ChoiceApprove pre-authorizes a plan for the turn.
 	ChoiceApprove = "approve"
+	// ChoiceCancel dismisses an authorization card without authorizing.
+	ChoiceCancel = "cancel"
+	// ChoicePastePrefix prefixes a redirect URL the operator pasted on an
+	// authorization card: "paste:<url>".
+	ChoicePastePrefix = "paste:"
+	// ChoiceYes confirms a non-policy confirmation card (revoke).
+	ChoiceYes = "yes"
+	// ChoiceNo declines a non-policy confirmation card.
+	ChoiceNo = "no"
 )
 
 // Prompt is one live operator interaction, rendered as an inline card.
@@ -197,14 +218,49 @@ type Prompt struct {
 	Diff *diff.FileDiff
 	// Steps are a proposed plan's actions, for the approval card.
 	Steps []sessions.PlanStep
+	// Auth is the authorization card's content (PromptAuthorize).
+	Auth *AuthCard
+	// Confirm is the confirmation card's content (PromptConfirm).
+	Confirm *ConfirmCard
+}
+
+// ConfirmCard is a yes/no confirmation that is not a permission prompt, such
+// as revoking a stored authorization (docs/mcp-remote-and-oauth.md §9).
+type ConfirmCard struct {
+	// Text is the question the operator confirms.
+	Text string
+}
+
+// AuthCard is the content of an authorization card: the server being
+// authorized, its endpoint and issuer, the scopes requested, the URL to open,
+// the loopback callback address, and when the window closes (§7).
+type AuthCard struct {
+	// Server is the configured server's name.
+	Server string
+	// Endpoint is the MCP endpoint's host.
+	Endpoint string
+	// Issuer is the authorization server's issuer identifier.
+	Issuer string
+	// Scopes are the scopes requested.
+	Scopes []string
+	// URL is the authorization URL.
+	URL string
+	// Redirect is the loopback callback address.
+	Redirect string
+	// Deadline is when the authorization window closes; zero omits the
+	// countdown.
+	Deadline time.Time
 }
 
 // PromptMsg delivers a prompt to the UI from the loop's goroutine. Reply must
-// be called exactly once, with one of the Choice constants, when the operator
-// resolves the card.
+// be called exactly once, with one of the Choice constants (or paste:<url> for
+// an authorization card), when the operator resolves the card. A Dismiss msg
+// removes a card the flow already resolved elsewhere (its loopback callback
+// arrived) or ended; it calls no reply.
 type PromptMsg struct {
-	Prompt Prompt
-	Reply  func(choice string)
+	Prompt  Prompt
+	Reply   func(choice string)
+	Dismiss bool
 }
 
 // RefreshMsg asks the UI to re-render without changing the stream. The app
@@ -281,6 +337,10 @@ type Model struct {
 
 	prompt *Prompt
 	reply  func(string)
+	// pasting is the authorization card's paste mode: keystrokes and pastes
+	// build pasteBuf until Enter submits it as the redirect URL.
+	pasting  bool
+	pasteBuf string
 
 	// print writes committed transcript lines above the live region. It is the
 	// terminal seam: production installs tea.Println, tests capture the lines.
@@ -339,6 +399,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.key(msg)
 	case tea.PasteMsg:
+		// The authorization card's paste mode accepts the pasted redirect.
+		if m.prompt != nil && m.prompt.Kind == PromptAuthorize && m.pasting {
+			m.pasteBuf += strings.TrimSpace(msg.Content)
+			return m, nil
+		}
 		// A live card owns the keyboard, so it swallows a paste too; a modal
 		// picker does the same.
 		if m.prompt != nil || m.picker != nil {
@@ -354,8 +419,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stream.Apply(msg.Event)
 		return m, tea.Batch(m.flush(), m.spin())
 	case PromptMsg:
+		if msg.Dismiss {
+			if m.prompt != nil && (msg.Prompt.Kind == "" || m.prompt.Kind == msg.Prompt.Kind) {
+				m.prompt, m.reply = nil, nil
+				m.pasting, m.pasteBuf = false, ""
+			}
+			return m, nil
+		}
 		m.prompt = &msg.Prompt
 		m.reply = msg.Reply
+		m.pasting, m.pasteBuf = false, ""
 	case spinnerMsg:
 		for _, b := range m.stream.Blocks() {
 			if b.Running {
@@ -404,8 +477,12 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.quitCmd()
 	}
 	// A live card otherwise owns the keyboard: it is keyboard-first and
-	// modal (§9.3).
+	// modal (§9.3). The authorization card has its own keys (§7).
 	if m.prompt != nil {
+		if m.prompt.Kind == PromptAuthorize {
+			m.authKey(key)
+			return m, nil
+		}
 		m.answerPrompt(key)
 		return m, nil
 	}
@@ -549,6 +626,52 @@ func (m *Model) quitCmd() tea.Cmd {
 	return func() tea.Msg { return tea.Quit() }
 }
 
+// authKey handles one key press on the authorization card: o opens the URL in
+// a browser and leaves the card up, p enters paste mode for a redirect URL,
+// and Escape cancels (§7).
+func (m *Model) authKey(key tea.Key) {
+	p := m.prompt
+	if m.pasting {
+		switch key.Code {
+		case tea.KeyEnter:
+			text := strings.TrimSpace(m.pasteBuf)
+			reply := m.reply
+			m.prompt, m.reply = nil, nil
+			m.pasting, m.pasteBuf = false, ""
+			if reply != nil {
+				reply(ChoicePastePrefix + text)
+			}
+		case tea.KeyEscape:
+			m.pasting, m.pasteBuf = false, ""
+		case tea.KeyBackspace:
+			if len(m.pasteBuf) > 0 {
+				m.pasteBuf = m.pasteBuf[:len(m.pasteBuf)-1]
+			}
+		default:
+			if key.Text != "" {
+				m.pasteBuf += key.Text
+			} else if key.Code >= 32 {
+				m.pasteBuf += string(key.Code)
+			}
+		}
+		return
+	}
+	switch key.Code {
+	case 'p':
+		m.pasting, m.pasteBuf = true, ""
+	case 'o':
+		if m.cfg.OpenBrowser != nil && p.Auth != nil {
+			_ = m.cfg.OpenBrowser(p.Auth.URL)
+		}
+	case tea.KeyEscape:
+		reply := m.reply
+		m.prompt, m.reply = nil, nil
+		if reply != nil {
+			reply(ChoiceCancel)
+		}
+	}
+}
+
 // answerPrompt resolves the live card from a key press and replies to the
 // loop exactly once.
 func (m *Model) answerPrompt(key tea.Key) {
@@ -578,6 +701,16 @@ func promptChoice(kind PromptKind, key tea.Key) string {
 			return ChoiceApprove
 		case no || escape:
 			return ChoiceDeny
+		default:
+			return ""
+		}
+	}
+	if kind == PromptConfirm {
+		switch {
+		case yes:
+			return ChoiceYes
+		case no || enter || escape:
+			return ChoiceNo
 		default:
 			return ""
 		}
@@ -622,6 +755,58 @@ func (m *Model) promptBlock() []string {
 		lines = append(lines, "│ "+
 			m.styles.cardKey.Render("y")+" approve   "+
 			m.styles.cardKey.Render("n")+" reject")
+		lines = append(lines, m.styles.card.Render("╰─"))
+		return lines
+	}
+
+	if p.Kind == PromptAuthorize {
+		a := p.Auth
+		if a == nil {
+			a = &AuthCard{}
+		}
+		lines = append(lines, m.styles.card.Render("╭─ authorize "+a.Server+" (server authorization)"))
+		lines = append(lines, "│ endpoint: "+a.Endpoint)
+		if a.Issuer != "" {
+			lines = append(lines, "│ issuer: "+a.Issuer)
+		}
+		scopes := strings.Join(a.Scopes, " ")
+		if scopes == "" {
+			scopes = "none"
+		}
+		lines = append(lines, "│ scopes: "+scopes)
+		waiting := "│ waiting for the callback on " + a.Redirect
+		if !a.Deadline.IsZero() {
+			remaining := time.Until(a.Deadline)
+			if remaining < 0 {
+				remaining = 0
+			}
+			secs := int(remaining.Seconds())
+			waiting += fmt.Sprintf("    %d:%02d", secs/60, secs%60)
+		}
+		lines = append(lines, waiting)
+		if m.pasting {
+			lines = append(lines, "│ paste redirect URL: "+m.pasteBuf+"_")
+		} else {
+			lines = append(lines, "│ open: "+a.URL)
+			lines = append(lines, "│ "+
+				m.styles.cardKey.Render("o")+" open in browser   "+
+				m.styles.cardKey.Render("p")+" paste redirect URL   "+
+				m.styles.cardKey.Render("esc")+" cancel")
+		}
+		lines = append(lines, m.styles.card.Render("╰─"))
+		return lines
+	}
+
+	if p.Kind == PromptConfirm {
+		text := ""
+		if p.Confirm != nil {
+			text = p.Confirm.Text
+		}
+		lines = append(lines, m.styles.card.Render("╭─ confirm"))
+		lines = append(lines, "│ "+text)
+		lines = append(lines, "│ "+
+			m.styles.cardKey.Render("y")+" yes   "+
+			m.styles.cardKey.Render("n")+" no")
 		lines = append(lines, m.styles.card.Render("╰─"))
 		return lines
 	}

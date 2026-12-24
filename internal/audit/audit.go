@@ -60,21 +60,60 @@ const (
 	IsolationDegraded Isolation = "degraded-isolation"
 )
 
+// KindAuth is the entry kind of an MCP authorization record (spec §7.5,
+// docs/mcp-remote-and-oauth.md §6, §9): the fact that a grant exists, was
+// refreshed, or was revoked — never a verdict and never a value.
+const KindAuth = "auth"
+
+// AuthAction is what an authorization record reports.
+type AuthAction string
+
+const (
+	// AuthAuthorize records a grant the operator took.
+	AuthAuthorize AuthAction = "authorize"
+	// AuthRefresh records the stored grant's token being refreshed.
+	AuthRefresh AuthAction = "refresh"
+	// AuthRevoke records a stored grant being deleted locally.
+	AuthRevoke AuthAction = "revoke"
+)
+
+// AuthEntry is the metadata an authorization record carries: the server, its
+// issuer, the granted scopes, and when the grant expires. It never carries a
+// token, a client secret, or any other value (§6).
+type AuthEntry struct {
+	// Action is authorize, refresh, or revoke.
+	Action AuthAction `json:"action"`
+	// Server is the configured server's name.
+	Server string `json:"server"`
+	// Issuer is the authorization server's issuer identifier.
+	Issuer string `json:"issuer,omitempty"`
+	// Scopes are the scopes the grant covers.
+	Scopes []string `json:"scopes,omitempty"`
+	// Expiry is when the access token expires.
+	Expiry time.Time `json:"expiry,omitempty"`
+}
+
 // Record is one audit line: one decision, as the forensic record of what the
-// agent attempted (§7.5).
+// agent attempted (§7.5). An authorization entry is its own kind (§7.5): Kind
+// is KindAuth and Auth carries its metadata, with no verdict.
 type Record struct {
 	// Timestamp is when the decision was recorded. A zero value is stamped by
 	// the writer's clock.
 	Timestamp time.Time `json:"timestamp"`
+	// Kind names a non-verdict entry class. Empty for an ordinary tool
+	// decision; KindAuth for a remote MCP authorization event.
+	Kind string `json:"kind,omitempty"`
 	// Mode is the harness mode in force when the call was decided.
 	Mode Mode `json:"mode"`
 	// Tool is the invoked tool's name.
-	Tool string `json:"tool"`
+	Tool string `json:"tool,omitempty"`
 	// Params is the call's full parameter object, verbatim — never truncated
 	// and never redacted.
-	Params map[string]any `json:"params"`
+	Params map[string]any `json:"params,omitempty"`
 	// Verdict is the decision, including how a prompt was resolved.
-	Verdict Verdict `json:"verdict"`
+	Verdict Verdict `json:"verdict,omitempty"`
+	// Auth is the metadata of a KindAuth entry, nil for a tool decision.
+	Auth *AuthEntry `json:"auth,omitempty"`
 	// Reason is why, in the policy engine's audit-facing vocabulary
 	// (in-scope, out-of-scope, roe, rule-match, default-table).
 	Reason string `json:"reason,omitempty"`
@@ -93,6 +132,29 @@ type Record struct {
 	// different decision: the model asked, and the trail records that it did
 	// (docs/web-search-and-osint.md §9).
 	CacheHit bool `json:"cache_hit,omitempty"`
+}
+
+// MarshalJSON renders a record so a non-nil Params map is always present in
+// the JSON, even when empty: a parameterless tool decision still carries
+// "params":{} so every tool line is the full call. A nil Params (an
+// authorization entry, which is not a tool call) is omitted.
+func (r Record) MarshalJSON() ([]byte, error) {
+	type plain Record
+	p := plain(r)
+	if p.Params != nil {
+		params, err := json.Marshal(p.Params)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(struct {
+			plain
+			Params json.RawMessage `json:"params"`
+		}{plain: p, Params: params})
+	}
+	return json.Marshal(struct {
+		plain
+		Params *map[string]any `json:"params,omitempty"`
+	}{plain: p})
 }
 
 // Writer appends one JSON object per decision to a per-session audit JSONL
@@ -191,7 +253,9 @@ func (w *Writer) Append(rec Record) error {
 	if rec.Timestamp.IsZero() {
 		rec.Timestamp = w.clock()
 	}
-	if rec.Params == nil {
+	// An ordinary tool decision carries a params object even when the tool
+	// takes none; an authorization entry is not a tool call and omits it.
+	if rec.Params == nil && rec.Kind != KindAuth {
 		rec.Params = map[string]any{}
 	}
 
@@ -217,6 +281,22 @@ func (w *Writer) Append(rec Record) error {
 		}
 	}
 	return nil
+}
+
+// AppendAuth writes one authorization entry: authorize, refresh, or revoke, as
+// its own entry kind carrying server, issuer, scopes, and expiry (spec §7.5,
+// docs/mcp-remote-and-oauth.md §6, §9). Fail closed: a non-nil error means the
+// entry is not in the trail, and an authorization whose entry cannot be
+// written must be refused.
+func (w *Writer) AppendAuth(entry AuthEntry, mode Mode) error {
+	if entry.Scopes == nil {
+		entry.Scopes = []string{}
+	}
+	return w.Append(Record{
+		Kind: KindAuth,
+		Mode: mode,
+		Auth: &entry,
+	})
 }
 
 // Close releases the session file, if the writer owns one. It is idempotent.
