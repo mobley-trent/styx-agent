@@ -229,6 +229,24 @@ func TestViewChildRunNamesDamagedLines(t *testing.T) {
 	}
 }
 
+func TestViewChildRunPrintsModelFromOwnEvents(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	id, _ := writeViewSession(t, dir, []sessions.Event{
+		{Time: viewClock(), Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-1", Detail: "start", Text: "work"},
+		{Time: viewClock(), Kind: sessions.KindUsage, Subagent: "coder", RunID: "coder-1", PromptTokens: 1, Model: "routed-model"},
+		{Time: viewClock(), Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-1", Detail: "report", Text: "done"},
+	})
+	out, err := View(ViewOptions{ProjectDir: dir, Argument: id, RunID: "coder-1"})
+	if err != nil {
+		t.Fatalf("View(--run coder-1) = %v", err)
+	}
+	if !strings.Contains(out, "model routed-model") {
+		t.Errorf("child view does not print the run's model:\n%s", out)
+	}
+}
+
 func TestViewChildRunIsDeterministic(t *testing.T) {
 	dir, id, _ := viewChildSession(t)
 	first, err := View(ViewOptions{ProjectDir: dir, Argument: id, RunID: "coder-1"})

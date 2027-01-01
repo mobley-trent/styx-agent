@@ -155,6 +155,7 @@ func (m Model) info(p Provider) model.Info {
 
 // deepseekProvider is the built-in default provider entry.
 func deepseekProvider() Provider {
+	//nolint:gosec // APIKeyEnv is an environment variable name, not a credential.
 	return Provider{
 		Name:         DefaultProviderName,
 		BaseURL:      model.DefaultDeepSeekBaseURL,
@@ -807,10 +808,7 @@ func ValidateProviderBaseURL(raw string) error {
 // plus each built-in preset.
 func validRouteRoles() []string {
 	roles := []string{"summarizer"}
-	for _, name := range subagent.Names() {
-		roles = append(roles, name)
-	}
-	return roles
+	return append(roles, subagent.Names()...)
 }
 
 // validateRouting checks the routing map (§4.1, §4.3): keys are summarizer or
