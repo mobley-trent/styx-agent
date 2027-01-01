@@ -143,12 +143,6 @@ func (m Model) info(p Provider) model.Info {
 		ID:            m.ID,
 		Provider:      p.Name,
 		WireModel:     m.EffectiveWireModel(),
-		BaseURL:       p.BaseURL,
-		APIKeyEnv:     p.APIKeyEnv,
-		StrictTools:   p.Capabilities.StrictTools,
-		Reasoning:     p.Capabilities.Reasoning,
-		StrictPath:    p.StrictPath,
-		Billing:       p.Billing,
 		ContextWindow: m.ContextWindow,
 		Pricing: model.Pricing{
 			InputPerMillion:    m.InputPerMillion,
@@ -888,10 +882,6 @@ func (c *Config) ReachableModels() []string {
 		if id, ok := c.Routing[role]; ok {
 			add(id)
 		}
-	}
-	// Include any other routing values (validation has already checked keys).
-	for _, id := range c.Routing {
-		add(id)
 	}
 	return out
 }

@@ -35,14 +35,10 @@ const (
 type ProviderSpec struct {
 	// Name names the provider in errors and status.
 	Name string
-	// BaseURL is the OpenAI-compatible base.
-	BaseURL string
 	// StrictTools enables schema-enforced tool arguments on the wire.
 	StrictTools bool
 	// Reasoning enables the separate reasoning_content channel.
 	Reasoning bool
-	// Billing is peak_halved or flat.
-	Billing string
 	// StrictPath is appended to BaseURL for strict-tool requests.
 	StrictPath string
 }
@@ -57,14 +53,6 @@ type Info struct {
 	Provider string
 	// WireModel is the string sent to the provider; empty means ID.
 	WireModel string
-	// BaseURL, APIKeyEnv, StrictTools, Reasoning, StrictPath, and Billing are
-	// the provider's declared endpoint facts (docs/providers-and-routing.md §2).
-	BaseURL     string
-	APIKeyEnv   string
-	StrictTools bool
-	Reasoning   bool
-	StrictPath  string
-	Billing     string
 	// ContextWindow is the model's context size in tokens.
 	ContextWindow int
 	// Pricing is the model's peak per-million-token rates.
@@ -87,8 +75,8 @@ type DeepSeekConfig struct {
 	// SDK default.
 	HTTPClient *http.Client
 	// Provider, when non-nil, carries the declared provider facts. Nil keeps
-	// the legacy DeepSeek defaults (strict tools, reasoning, beta path,
-	// peak_halved billing, required API key).
+	// the legacy DeepSeek defaults (strict tools, reasoning, beta path, required
+	// API key).
 	Provider *ProviderSpec
 }
 
@@ -97,14 +85,13 @@ type DeepSeekConfig struct {
 // retries are disabled so the §3.3 policy (jittered exponential backoff, max 5
 // attempts) is the only one in force and is fully testable.
 type DeepSeekClient struct {
-	cfg        DeepSeekConfig
-	provider   ProviderSpec
-	beta       string
-	strictPath string
-	byID       map[string]Info
-	inner      openai.Client
-	retry      retryPolicy
-	now        func() time.Time
+	cfg      DeepSeekConfig
+	provider ProviderSpec
+	beta     string
+	byID     map[string]Info
+	inner    openai.Client
+	retry    retryPolicy
+	now      func() time.Time
 }
 
 var _ ModelClient = (*DeepSeekClient)(nil)
@@ -150,15 +137,14 @@ func NewDeepSeek(cfg DeepSeekConfig, opts ...DeepSeekOption) (*DeepSeekClient, e
 	if legacy {
 		provider = ProviderSpec{
 			Name:        "deepseek",
-			BaseURL:     cfg.BaseURL,
 			StrictTools: true,
 			Reasoning:   true,
-			Billing:     BillingPeakHalved,
 			StrictPath:  DefaultBetaPath,
 		}
 	} else {
 		provider = *cfg.Provider
 	}
+	provider.StrictPath = strings.Trim(provider.StrictPath, "/")
 	if legacy && strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("model: DeepSeek API key is required")
 	}
@@ -167,23 +153,18 @@ func NewDeepSeek(cfg DeepSeekConfig, opts ...DeepSeekOption) (*DeepSeekClient, e
 	}
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
-		base = strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
-	}
-	if base == "" {
 		base = DefaultDeepSeekBaseURL
 	}
-	strictPath := strings.Trim(provider.StrictPath, "/")
 	beta := base
-	if strictPath != "" {
-		beta = base + "/" + strictPath
+	if provider.StrictPath != "" {
+		beta = base + "/" + provider.StrictPath
 	}
 
 	c := &DeepSeekClient{
-		cfg:        cfg,
-		provider:   provider,
-		beta:       beta,
-		strictPath: strictPath,
-		byID:       make(map[string]Info, len(cfg.Models)),
+		cfg:      cfg,
+		provider: provider,
+		beta:     beta,
+		byID:     make(map[string]Info, len(cfg.Models)),
 		retry: retryPolicy{
 			maxAttempts: DefaultMaxRetries,
 			backoff:     jitteredExponential,
@@ -360,7 +341,7 @@ func (c *DeepSeekClient) wireParams(req ModelRequest, info Info) (openai.ChatCom
 	}
 
 	var opts []option.RequestOption
-	if strict && c.strictPath != "" {
+	if strict && c.provider.StrictPath != "" {
 		opts = append(opts, option.WithBaseURL(c.beta))
 	}
 	return params, opts, nil

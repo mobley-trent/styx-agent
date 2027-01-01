@@ -31,7 +31,7 @@ func newProviderClient(t *testing.T, stub *stubserver.Server, spec ProviderSpec,
 func TestProviderWithoutStrictToolsStripsStrictAndPath(t *testing.T) {
 	stub := stubserver.New(stubserver.WithScript(stubserver.Turn{Text: []string{"ok"}}))
 	defer stub.Close()
-	spec := ProviderSpec{Name: "local", BaseURL: stub.URL(), StrictTools: false, Billing: BillingFlat}
+	spec := ProviderSpec{Name: "local", StrictTools: false}
 	c := newProviderClient(t, stub, spec, Info{ID: "qwen-local", WireModel: "qwen3-coder:30b", ContextWindow: 1000})
 
 	ch, err := c.StreamTurn(context.Background(), ModelRequest{
@@ -61,7 +61,7 @@ func TestProviderWithoutStrictToolsStripsStrictAndPath(t *testing.T) {
 func TestProviderWithStrictToolsUsesStrictPath(t *testing.T) {
 	stub := stubserver.New(stubserver.WithScript(stubserver.Turn{Text: []string{"ok"}}))
 	defer stub.Close()
-	spec := ProviderSpec{Name: "deepseek", BaseURL: stub.URL(), StrictTools: true, Reasoning: true, Billing: BillingPeakHalved, StrictPath: "beta"}
+	spec := ProviderSpec{Name: "deepseek", StrictTools: true, Reasoning: true, StrictPath: "beta"}
 	c := newProviderClient(t, stub, spec, Info{ID: "deepseek-flash", ContextWindow: 1000})
 
 	ch, err := c.StreamTurn(context.Background(), ModelRequest{
@@ -88,7 +88,7 @@ func TestProviderWithoutReasoningEmitsNoReasoningDeltas(t *testing.T) {
 		Text:      []string{"answer"},
 	}))
 	defer stub.Close()
-	spec := ProviderSpec{Name: "local", BaseURL: stub.URL(), StrictTools: false, Reasoning: false, Billing: BillingFlat}
+	spec := ProviderSpec{Name: "local", StrictTools: false, Reasoning: false}
 	c := newProviderClient(t, stub, spec, Info{ID: "local-model", ContextWindow: 1000})
 
 	ch, err := c.StreamTurn(context.Background(), ModelRequest{
@@ -109,7 +109,7 @@ func TestProviderWithoutCredentialSendsNoAuthorization(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "should-not-leak")
 	stub := stubserver.New(stubserver.WithScript(stubserver.Turn{Text: []string{"ok"}}))
 	defer stub.Close()
-	spec := ProviderSpec{Name: "local", BaseURL: stub.URL(), StrictTools: false, Billing: BillingFlat}
+	spec := ProviderSpec{Name: "local", StrictTools: false}
 	c, err := NewDeepSeek(DeepSeekConfig{
 		APIKey:     "",
 		BaseURL:    stub.URL(),
@@ -147,7 +147,7 @@ func TestPricingFlatBillingChargesSameRateAtAnyHour(t *testing.T) {
 func TestValidateChecksWireModelAgainstProviderList(t *testing.T) {
 	stub := stubserver.New(stubserver.WithModels("qwen3-coder:30b"))
 	defer stub.Close()
-	spec := ProviderSpec{Name: "local", BaseURL: stub.URL(), Billing: BillingFlat}
+	spec := ProviderSpec{Name: "local"}
 	c := newProviderClient(t, stub, spec, Info{ID: "qwen-local", WireModel: "qwen3-coder:30b", ContextWindow: 1000})
 	if err := c.Validate(context.Background()); err != nil {
 		t.Errorf("Validate() = %v, want the wire model accepted", err)
@@ -157,7 +157,7 @@ func TestValidateChecksWireModelAgainstProviderList(t *testing.T) {
 func TestNoAPIKeyProviderErrorNamesProvider(t *testing.T) {
 	// Covered in app; here the client itself accepts an empty key when a
 	// provider spec is supplied.
-	spec := ProviderSpec{Name: "local", BaseURL: "http://127.0.0.1:1", Billing: BillingFlat}
+	spec := ProviderSpec{Name: "local"}
 	if _, err := NewDeepSeek(DeepSeekConfig{Models: []Info{{ID: "m"}}, Provider: &spec}); err != nil {
 		t.Fatalf("NewDeepSeek(empty key) = %v, want accepted", err)
 	}

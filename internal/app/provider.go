@@ -95,10 +95,9 @@ func providerStatus(err error) string {
 // (docs/providers-and-routing.md §5). A turn routes by the model's declared
 // provider, so provider B being down never fails a turn routed to A.
 type providerPool struct {
-	cfg       *config.Config
-	clients   map[string]*lazyModelClient
-	providers map[string]config.Provider
-	order     []string
+	cfg     *config.Config
+	clients map[string]*lazyModelClient
+	order   []string
 }
 
 var _ model.ModelClient = (*providerPool)(nil)
@@ -108,13 +107,11 @@ var _ model.ModelClient = (*providerPool)(nil)
 // provider's models.
 func newProviderPool(cfg *config.Config, opts Options, env func(string) string) *providerPool {
 	pool := &providerPool{
-		cfg:       cfg,
-		clients:   make(map[string]*lazyModelClient, len(cfg.Providers)),
-		providers: make(map[string]config.Provider, len(cfg.Providers)),
+		cfg:     cfg,
+		clients: make(map[string]*lazyModelClient, len(cfg.Providers)),
 	}
 	for _, p := range cfg.Providers {
 		p := p
-		pool.providers[p.Name] = p
 		pool.order = append(pool.order, p.Name)
 		initial := ""
 		if p.APIKeyEnv != "" && strings.TrimSpace(env(p.APIKeyEnv)) == "" {
@@ -147,12 +144,7 @@ func (p *providerPool) build(ctx context.Context, prov config.Provider, opts Opt
 			base = strings.TrimRight(override, "/")
 		}
 	}
-	infos := make([]model.Info, 0)
-	for _, info := range p.cfg.ModelInfo() {
-		if info.Provider == prov.Name {
-			infos = append(infos, info)
-		}
-	}
+	infos := p.cfg.ModelInfoForProvider(prov.Name)
 	defaultModel := ""
 	for _, info := range infos {
 		if info.ID == p.cfg.Model {
@@ -167,10 +159,8 @@ func (p *providerPool) build(ctx context.Context, prov config.Provider, opts Opt
 		DefaultModel: defaultModel,
 		Provider: &model.ProviderSpec{
 			Name:        prov.Name,
-			BaseURL:     base,
 			StrictTools: prov.Capabilities.StrictTools,
 			Reasoning:   prov.Capabilities.Reasoning,
-			Billing:     prov.Billing,
 			StrictPath:  prov.StrictPath,
 		},
 	})
@@ -251,8 +241,8 @@ func (p *providerPool) orderedProviders(rootProvider string) []string {
 // lack strict_tools, in declaration order (§6).
 func (p *providerPool) degradedStrictProviders() []config.Provider {
 	var out []config.Provider
-	for _, name := range p.order {
-		if prov := p.providers[name]; !prov.Capabilities.StrictTools {
+	for _, prov := range p.cfg.Providers {
+		if !prov.Capabilities.StrictTools {
 			out = append(out, prov)
 		}
 	}
