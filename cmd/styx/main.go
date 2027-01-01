@@ -25,7 +25,7 @@ import (
 
 const usage = `Usage: styx [flags]
        styx update
-       styx view <session-id | path.jsonl>
+       styx view <session-id | path.jsonl> [--runs | --run <run-id>]
        styx mcp auth [<server> | --revoke <server> | --revoke --all]
 
 styx-agent: a terminal agent harness for coding plus red-team, reverse-
@@ -76,8 +76,10 @@ Commands:
                         Usage: styx report [--engagement <path>] [--out <path>]
   view                  Print one session offline as plain text on stdout:
                         transcript, findings, and the session's totals
-                        (docs/reports-and-viewer.md §6)
-                        Usage: styx view <session-id | path.jsonl>
+                        (docs/reports-and-viewer.md §6); --runs prints the
+                        child-run index, --run <id> prints one child run
+                        (docs/child-runs.md §4–§5)
+                        Usage: styx view <session-id | path.jsonl> [--runs | --run <run-id>]
   update                Print the latest release and the upgrade command for
                         the detected install source (no self-updater)
   mcp auth [<server>]   List configured MCP servers and their authorization
@@ -252,49 +254,84 @@ func parseReportArgs(args []string) (reportArgs, error) {
 	return rep, nil
 }
 
+// viewArgs is the parsed `styx view` command line.
+type viewArgs struct {
+	argument string
+	runs     bool
+	runID    string
+	help     bool
+}
+
 // runView implements `styx view` (§6): one session printed offline as plain
 // text on stdout, exit 0 printed, 1 any read or resolution failure, 2 usage.
 func runView(args []string) (stdout, stderr string, exitCode int) {
-	arg, help, err := parseViewArgs(args)
+	v, err := parseViewArgs(args)
 	if err != nil {
 		return "", fmt.Sprintf("styx: %v\n\n%s\n", err, usage), 2
 	}
-	if help {
+	if v.help {
 		return usage, "", 0
 	}
-	out, err := app.View(app.ViewOptions{Argument: arg})
+	out, err := app.View(app.ViewOptions{Argument: v.argument, Runs: v.runs, RunID: v.runID})
 	if err != nil {
 		return "", fmt.Sprintf("styx: %v\n", err), 1
 	}
 	return out, "", 0
 }
 
-// parseViewArgs parses the view command's one positional argument. A flag or a
-// second argument is a usage error: a stray word must never be read as a
-// session id.
-func parseViewArgs(args []string) (arg string, help bool, err error) {
+// parseViewArgs parses the view command's one positional argument and its
+// child-run selectors. A flag or a second argument is a usage error: a stray
+// word must never be read as a session id (docs/child-runs.md §8).
+func parseViewArgs(args []string) (viewArgs, error) {
+	var v viewArgs
 	var positional []string
-	for _, a := range args {
-		switch a {
+	runSet := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, inline, hasInline := strings.Cut(a, "=")
+		switch name {
 		case "--help", "-h":
-			help = true
+			v.help = true
+		case "--runs":
+			if hasInline {
+				return v, errors.New("--runs takes no value")
+			}
+			v.runs = true
+		case "--run":
+			runSet = true
+			if hasInline {
+				v.runID = inline
+				continue
+			}
+			if i+1 >= len(args) {
+				return v, errors.New("flag --run needs a run id")
+			}
+			i++
+			v.runID = args[i]
 		default:
 			if strings.HasPrefix(a, "-") {
-				return "", false, fmt.Errorf("unknown flag or command %q", a)
+				return v, fmt.Errorf("unknown flag or command %q", a)
 			}
 			positional = append(positional, a)
 		}
 	}
-	if help {
-		return "", true, nil
+	if v.help {
+		return v, nil
 	}
 	if len(positional) == 0 {
-		return "", false, errors.New("view needs a session id or a .jsonl path")
+		return v, errors.New("view needs a session id or a .jsonl path")
 	}
 	if len(positional) > 1 {
-		return "", false, errors.New("view takes exactly one session id or path")
+		return v, errors.New("view takes exactly one session id or path")
 	}
-	return positional[0], false, nil
+	if v.runs && runSet {
+		return v, errors.New("--runs and --run cannot be combined")
+	}
+	if runSet && strings.TrimSpace(v.runID) == "" {
+		return v, errors.New("--run needs a run id")
+	}
+	v.argument = positional[0]
+	return v, nil
 }
 
 // mcpArgs is the parsed `styx mcp auth` command line (docs/mcp-remote-and-

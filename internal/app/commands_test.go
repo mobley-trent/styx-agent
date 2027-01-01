@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mobley-trent/styx-agent/internal/model/fakemodel"
+	"github.com/mobley-trent/styx-agent/internal/sessions"
 	"github.com/mobley-trent/styx-agent/internal/tui"
 )
 
@@ -118,6 +119,41 @@ func TestCommandPickerOptions(t *testing.T) {
 	}
 	if !strings.Contains(themeOpts[2].Label, "(current)") {
 		t.Errorf("theme option %q = %q, want auto marked while no choice is set", themeOpts[2].Value, themeOpts[2].Label)
+	}
+}
+
+// The /resume picker's detail line carries each session's run count
+// (docs/child-runs.md §4).
+func TestResumePickerShowsRunCount(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	h, err := Build(context.Background(), buildOptions(t, dir, fakemodel.New()))
+	if err != nil {
+		t.Fatalf("Build() = %v", err)
+	}
+	defer func() { _ = h.Close() }()
+
+	id, _ := writeViewSession(t, dir, []sessions.Event{
+		{Time: viewClock(), Kind: sessions.KindUser, Text: "fan out"},
+		{Time: viewClock(), Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-1", Detail: "start", Text: "one"},
+		{Time: viewClock(), Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-1", Detail: "report", Text: "done"},
+		{Time: viewClock(), Kind: sessions.KindSubagent, Subagent: "recon", RunID: "recon-1", Detail: "start", Text: "two"},
+	})
+
+	var found *tui.Option
+	for _, opt := range commandInfo(t, h, "resume").Options() {
+		if opt.Value == id {
+			opt := opt
+			found = &opt
+		}
+	}
+	if found == nil {
+		t.Fatalf("resume picker does not list session %s", id)
+	}
+	if !strings.Contains(found.Detail, "· 2 runs") {
+		t.Errorf("resume detail = %q, want the run count", found.Detail)
 	}
 }
 

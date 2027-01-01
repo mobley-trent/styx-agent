@@ -87,6 +87,73 @@ func TestCancelledSubagentBlockClosesWithItsReason(t *testing.T) {
 	}
 }
 
+// TestInterleavedRunsPrintWholeAtClose covers docs/child-runs.md §7: two
+// concurrent runs whose events interleave in the file print each block whole
+// at its closing event, in close order, and every child line prints once.
+func TestInterleavedRunsPrintWholeAtClose(t *testing.T) {
+	w := transcript.New(transcript.NewPlain())
+	w.Width = 80
+	committed := strings.Join(writeEvents(w,
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "r1", Detail: "start", Text: "first"},
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "recon", RunID: "r2", Detail: "start", Text: "second"},
+		sessions.Event{Kind: sessions.KindToolResult, Subagent: "coder", RunID: "r1", Tool: "bash", Result: "r1-line"},
+		sessions.Event{Kind: sessions.KindToolResult, Subagent: "recon", RunID: "r2", Tool: "bash", Result: "r2-line"},
+		// r2 closes first even though r1 started first.
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "recon", RunID: "r2", Detail: "report", Text: "r2-report"},
+		sessions.Event{Kind: sessions.KindToolResult, Subagent: "coder", RunID: "r1", Tool: "bash", Result: "r1-late"},
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "r1", Detail: "report", Text: "r1-report"},
+	), "\n")
+	for _, line := range []string{"r1-line", "r2-line", "r1-late"} {
+		if got := strings.Count(committed, line); got != 1 {
+			t.Errorf("line %q printed %d times, want once:\n%s", line, got, committed)
+		}
+	}
+	// A report's text also appears in its block header preview; its body line
+	// prints exactly once.
+	for _, report := range []string{"r1-report", "r2-report"} {
+		if got := strings.Count(committed, "\n      "+report); got != 1 {
+			t.Errorf("report line %q body printed %d times, want once:\n%s", report, got, committed)
+		}
+	}
+	r2Block := strings.Index(committed, "subagent recon · run r2")
+	r1Block := strings.Index(committed, "subagent coder · run r1")
+	r1Late := strings.Index(committed, "r1-late")
+	if !(r2Block >= 0 && r2Block < r1Block && r1Block < r1Late) {
+		t.Errorf("blocks are not printed whole at their closes:\n%s", committed)
+	}
+}
+
+// TestOrphanCloseNamesMissingStart covers docs/child-runs.md §8: a closing
+// bracket with no start prints as an attributed line with a one-line note.
+func TestOrphanCloseNamesMissingStart(t *testing.T) {
+	w := transcript.New(transcript.NewPlain())
+	w.Width = 80
+	committed := strings.Join(writeEvents(w, sessions.Event{
+		Kind: sessions.KindSubagent, Subagent: "recon", RunID: "r1", Detail: "report", Text: "orphan",
+	}), "\n")
+	if !strings.Contains(committed, "subagent recon · run r1") || !strings.Contains(committed, "start missing") {
+		t.Errorf("orphan closing bracket = %q, want attributed line with start-missing note", committed)
+	}
+}
+
+// TestDuplicateRunIDsBothPrint covers docs/child-runs.md §2.3, §8: two runs
+// that share a duplicated run id both keep a block in the parent view.
+func TestDuplicateRunIDsBothPrint(t *testing.T) {
+	w := transcript.New(transcript.NewPlain())
+	w.Width = 80
+	committed := strings.Join(writeEvents(w,
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "r1", Detail: "start", Text: "first"},
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "r1", Detail: "report", Text: "first-report"},
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "r1", Detail: "start", Text: "second"},
+		sessions.Event{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "r1", Detail: "report", Text: "second-report"},
+	), "\n")
+	for _, want := range []string{"first-report", "second-report"} {
+		if !strings.Contains(committed, want) {
+			t.Errorf("parent view is missing %q:\n%s", want, committed)
+		}
+	}
+}
+
 // TestSubagentBlocksFoldByRunID covers §7's folding rule: two runs of one role
 // keep separate blocks, and the report lands in the block its run opened.
 func TestSubagentBlocksFoldByRunID(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/mobley-trent/styx-agent/internal/audit"
@@ -29,6 +30,10 @@ type ViewOptions struct {
 	ProjectDir string
 	// Argument is a session id or a .jsonl path.
 	Argument string
+	// Runs selects the child-run index instead of the session view.
+	Runs bool
+	// RunID selects one child run's view instead of the session view.
+	RunID string
 	// Width is the wrap width; zero uses viewWidth.
 	Width int
 }
@@ -61,15 +66,21 @@ func View(opts ViewOptions) (string, error) {
 	}
 
 	var events []sessions.Event
+	var unreadable []viewRecord
 	for _, rec := range records {
 		if rec.err == nil {
 			events = append(events, rec.event)
+			continue
 		}
+		unreadable = append(unreadable, rec)
 	}
 
 	width := opts.Width
 	if width <= 0 {
 		width = viewWidth
+	}
+	if opts.Runs || opts.RunID != "" {
+		return viewChildRuns(projectDir, id, project, arg, events, unreadable, width, opts)
 	}
 	style := transcript.NewPlain()
 	writer := transcript.New(style)
@@ -255,23 +266,14 @@ func viewFooter(projectDir string, events []sessions.Event) []string {
 			completion += ev.CompletionTokens
 			hit += ev.CacheHitTokens
 			miss += ev.CacheMissTokens
-			var m config.Model
-			ok := false
-			if cfg != nil {
-				m, ok = cfg.ModelByID(ev.Model)
-			}
+			c, ok := priceUsage(cfg, ev)
 			if !ok {
 				// A turn the config cannot price has no cost to claim; saying
 				// "$0.00" would be a fact the file does not hold.
 				unpriced = true
 				continue
 			}
-			cost += m.Info().Pricing.Cost(model.Usage{
-				PromptTokens:     ev.PromptTokens,
-				CompletionTokens: ev.CompletionTokens,
-				CacheHitTokens:   ev.CacheHitTokens,
-				CacheMissTokens:  ev.CacheMissTokens,
-			}, ev.Time)
+			cost += c
 		case sessions.KindToolCall:
 			switch audit.Verdict(ev.Verdict) {
 			case audit.VerdictDeny, audit.VerdictHardDeny:
@@ -295,4 +297,230 @@ func viewFooter(projectDir string, events []sessions.Event) []string {
 	}
 	lines = append(lines, fmt.Sprintf("denied %d %s", denied, plural(denied, "call", "calls")))
 	return lines
+}
+
+// priceUsage prices one usage event with the model it names, at that event's
+// time. It reports false when the config cannot price the model, so a view
+// never claims a zero cost the file does not hold.
+func priceUsage(cfg *config.Config, ev sessions.Event) (float64, bool) {
+	if cfg == nil {
+		return 0, false
+	}
+	m, ok := cfg.ModelByID(ev.Model)
+	if !ok {
+		return 0, false
+	}
+	return m.Info().Pricing.Cost(model.Usage{
+		PromptTokens:     ev.PromptTokens,
+		CompletionTokens: ev.CompletionTokens,
+		CacheHitTokens:   ev.CacheHitTokens,
+		CacheMissTokens:  ev.CacheMissTokens,
+	}, ev.Time), true
+}
+
+// viewChildRuns renders the child-run index (`--runs`) or one child run
+// (`--run <id>`) over the same resolved session file (docs/child-runs.md §4–§8).
+func viewChildRuns(projectDir, sessionID, project, argument string, events []sessions.Event, unreadable []viewRecord, width int, opts ViewOptions) (string, error) {
+	if opts.Runs && opts.RunID != "" {
+		return "", errors.New("--runs and --run cannot be combined")
+	}
+	runs := sessions.RunIndex(events)
+	if opts.Runs {
+		return strings.Join(runIndexLines(runs), "\n") + "\n", nil
+	}
+	run, err := findRun(runs, sessionID, argument, opts.RunID)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(runViewLines(projectDir, sessionID, project, run, events, unreadable, width), "\n") + "\n", nil
+}
+
+// runIndexLines renders the child-run index: one row per run in start order
+// with run id, role, status, turns, refused count, and the brief's first line.
+func runIndexLines(runs []sessions.Run) []string {
+	if len(runs) == 0 {
+		return []string{"no child runs"}
+	}
+	var b strings.Builder
+	tw := tabwriter.NewWriter(&b, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "run\trole\tstatus\tturns\trefused\tbrief")
+	for _, r := range runs {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%s\n",
+			r.RunID, r.Role, r.Status, r.Turns, len(r.Refusals), firstNonEmptyLine(r.Brief))
+	}
+	_ = tw.Flush()
+	return strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+}
+
+// findRun resolves one run id to exactly one run. Unknown and ambiguous ids
+// are errors that name what does exist or every match's turn position
+// (docs/child-runs.md §2.3, §8).
+func findRun(runs []sessions.Run, sessionID, argument, runID string) (sessions.Run, error) {
+	var matches []sessions.Run
+	var ids []string
+	seen := map[string]bool{}
+	for _, r := range runs {
+		if !seen[r.RunID] {
+			seen[r.RunID] = true
+			ids = append(ids, r.RunID)
+		}
+		if r.RunID == runID {
+			matches = append(matches, r)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		if len(ids) == 0 {
+			return sessions.Run{}, fmt.Errorf("no run %q in session %s: no child runs", runID, sessionID)
+		}
+		return sessions.Run{}, fmt.Errorf("no run %q in session %s; known runs: %s", runID, sessionID, strings.Join(ids, ", "))
+	default:
+		positions := make([]string, 0, len(matches))
+		for _, m := range matches {
+			positions = append(positions, fmt.Sprintf("turn %d", m.Turn))
+		}
+		viewArg := argument
+		if viewArg == "" {
+			viewArg = sessionID
+		}
+		return sessions.Run{}, fmt.Errorf("run %q is ambiguous in session %s: matches at %s; view both in the session view (styx view %s)",
+			runID, sessionID, strings.Join(positions, ", "), viewArg)
+	}
+}
+
+// runViewLines renders one child run in the fixed order of docs/child-runs.md
+// §5: header, brief, transcript, outcome, refusals (when non-zero), totals, and
+// the labelled findings block the session view already prints.
+func runViewLines(projectDir, sessionID, project string, run sessions.Run, events []sessions.Event, unreadable []viewRecord, width int) []string {
+	style := transcript.NewPlain()
+	lines := []string{
+		fmt.Sprintf("# Child run %s — session %s", run.RunID, sessionID),
+		"",
+		fmt.Sprintf("session %s · project %s · role %s · status %s", sessionID, project, run.Role, run.Status),
+	}
+	facts := []string{"started " + runTime(run.Started)}
+	if !run.Closed.IsZero() {
+		facts = append(facts, "closed "+runTime(run.Closed))
+	}
+	facts = append(facts,
+		fmt.Sprintf("%d %s", run.Turns, plural(run.Turns, "turn", "turns")),
+		fmt.Sprintf("%d %s", run.ToolCalls, plural(run.ToolCalls, "tool call", "tool calls")),
+	)
+	lines = append(lines, strings.Join(facts, " · "))
+
+	lines = append(lines, "", "## Brief")
+	lines = append(lines, textLines(run.Brief)...)
+
+	lines = append(lines, "", "## Transcript")
+	lines = append(lines, transcript.RunLines(style, width, run.Events)...)
+	// A damaged line cannot carry a run id, so it cannot be attributed to this
+	// run or another; name every one rather than silently dropping it (§8).
+	for _, rec := range unreadable {
+		lines = append(lines, fmt.Sprintf("! unreadable record at line %d: %v", rec.line, rec.err))
+	}
+
+	switch run.Status {
+	case sessions.RunReported:
+		lines = append(lines, "", "## Report")
+		lines = append(lines, textLines(run.Report)...)
+	case sessions.RunFailed:
+		lines = append(lines, "", "## Failure")
+		lines = append(lines, textLines(run.Failure)...)
+	case sessions.RunCancelled:
+		lines = append(lines, "", "## Cancelled")
+		lines = append(lines, textLines(run.Failure)...)
+	default:
+		lines = append(lines, "", "## Incomplete")
+		lines = append(lines, fmt.Sprintf("no report, error, or cancellation after the start at %s; the record ends here", runTime(run.Started)))
+	}
+
+	if len(run.Refusals) > 0 {
+		lines = append(lines, "", "## Refusals")
+		for _, rf := range run.Refusals {
+			parts := []string{fmt.Sprintf("turn %d", rf.Turn)}
+			if rf.Tool != "" {
+				parts = append(parts, rf.Tool)
+			}
+			if rf.Verdict != "" {
+				parts = append(parts, rf.Verdict)
+			}
+			if rf.Reason != "" {
+				parts = append(parts, rf.Reason)
+			}
+			lines = append(lines, strings.Join(parts, " · "))
+		}
+	}
+
+	lines = append(lines, "", "## Totals", runTotalsLine(projectDir, run))
+
+	if block := viewFindings(projectDir, events); len(block) > 0 {
+		lines = append(lines, "")
+		lines = append(lines, block...)
+	}
+	return lines
+}
+
+// runTotalsLine folds the run's own usage totals and verdict tally
+// (docs/child-runs.md §5.3–§5.4). A run with no usage says so rather than
+// printing a zero cost.
+func runTotalsLine(projectDir string, run sessions.Run) string {
+	tallies := fmt.Sprintf("ran unasked %d · operator-approved %d · refused %d",
+		run.RanUnasked, run.OperatorApproved, run.Refused)
+	if !run.Usage.Recorded {
+		return "no usage recorded · " + tallies
+	}
+	u := run.Usage
+	line := fmt.Sprintf("tokens %d (cache %d hit / %d miss)",
+		u.PromptTokens+u.CompletionTokens, u.CacheHitTokens, u.CacheMissTokens)
+	cfg, _ := config.Load(config.DefaultGlobalPath(), config.ProjectPath(projectDir))
+	cost := 0.0
+	unpriced := false
+	for _, ev := range run.Events {
+		if ev.Kind != sessions.KindUsage {
+			continue
+		}
+		c, ok := priceUsage(cfg, ev)
+		if !ok {
+			unpriced = true
+			continue
+		}
+		cost += c
+	}
+	if unpriced {
+		line += " · cost unavailable (no price for the model)"
+	} else {
+		line += fmt.Sprintf(" · cost $%.2f", cost)
+	}
+	return line + " · " + tallies
+}
+
+// runTime renders an event's timestamp as RFC 3339 UTC, with no clock of the
+// viewer's own.
+func runTime(t time.Time) string {
+	if t.IsZero() {
+		return "unknown"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// textLines splits a verbatim block for output, dropping its trailing newline.
+func textLines(s string) []string {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// firstNonEmptyLine returns a block's first non-empty line, for the index's
+// brief column.
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
 }

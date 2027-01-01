@@ -382,6 +382,9 @@ type Summary struct {
 	Prompts []string
 	// Turns counts persisted events.
 	Turns int
+	// RunCount counts the child runs the session holds, for the /resume
+	// picker's detail line (docs/child-runs.md §4).
+	RunCount int
 }
 
 // FirstPrompt is the session's opening human turn, for one-line previews.
@@ -436,7 +439,7 @@ func (s *Store) List(projectDir string) ([]Summary, error) {
 
 // summarize folds a session's events into its picker entry.
 func summarize(id, path string, events []Event) Summary {
-	sum := Summary{ID: id, Path: path, Turns: len(events)}
+	sum := Summary{ID: id, Path: path, Turns: len(events), RunCount: CountRuns(events)}
 	for i, ev := range events {
 		if i == 0 {
 			sum.Started = ev.Time
