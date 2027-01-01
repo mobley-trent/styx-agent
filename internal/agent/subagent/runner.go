@@ -71,6 +71,12 @@ type Config struct {
 	// MaxConcurrentRuns overrides DefaultMaxConcurrentRuns. Zero keeps the
 	// default; a fan-out wider than the cap queues rather than fails.
 	MaxConcurrentRuns int
+	// ModelForRole resolves the model ID a role routes to at dispatch time
+	// (docs/providers-and-routing.md §4). Nil inherits the root options.
+	ModelForRole func(role string) string
+	// CompactorFor builds a run's compactor from the model it resolved to
+	// (docs/providers-and-routing.md §4.5). Nil inherits the root compactor.
+	CompactorFor func(modelID string) *agent.Compactor
 }
 
 // Runner implements agent.Dispatcher over the built-in presets (§4.2, §5.4).
@@ -288,8 +294,16 @@ func (r *Runner) Dispatch(ctx context.Context, req agent.DispatchRequest) (strin
 		Text:     req.Task,
 	})
 
-	opts := make([]agent.LoopOption, 0, len(r.cfg.Options)+3)
+	opts := make([]agent.LoopOption, 0, len(r.cfg.Options)+5)
 	opts = append(opts, r.cfg.Options...)
+	if r.cfg.ModelForRole != nil {
+		route := r.cfg.ModelForRole
+		opts = append(opts, agent.WithModelResolver(func() string { return route(preset.Name) }))
+		if r.cfg.CompactorFor != nil {
+			modelID := route(preset.Name)
+			opts = append(opts, agent.WithCompactor(r.cfg.CompactorFor(modelID)))
+		}
+	}
 	opts = append(opts, agent.WithSubagent(preset.Name), agent.WithSubagentRun(runID), agent.WithMaxTurns(preset.MaxTurns))
 	loop := agent.NewLoop(r.cfg.Client, tools, r.cfg.Engine, r.cfg.Audit, systemPrompt, opts...)
 

@@ -12,6 +12,22 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Provider breadth and per-agent model routing. A `providers:` block declares each
+  OpenAI-compatible endpoint with its `base_url`, `api_key_env` variable name (empty means no
+  credential), closed `capabilities` set (`strict_tools`, `reasoning`), `billing` clock
+  (`peak_halved` or `flat`, default `flat`), and optional `strict_path`. Models name a `provider`
+  (default `deepseek`) and an optional `wire_model` (default `id`); `id` stays the unique identity,
+  routing key, and pricing key. A `routing:` map names the model for `summarizer` and each built-in
+  preset; an absent route follows the root model. Config validation refuses duplicate or missing
+  providers, dangling providers or routes, unknown roles or capability keys, and `http` endpoints
+  with a non-private host, including via `STYX_BASE_URL`. Each provider has its own lazily resolved
+  client and status marker; a provider below `strict_tools` receives descriptors without `strict`
+  and no strict path, and announces itself once with a `styx: provider <name>: no strict tool
+  schemas` line and in `/status`. Routing is never a fallback: a down provider fails that agent's
+  first turn, and a per-run compactor uses the run's own window with the summarizer input clipped
+  at `min(run, summarizer)`. A budgeted run refuses every unpriced reachable model together, an
+  unpriced interactive cost reads `cost —`, audit records gain an additive `model` field, and
+  child-run views print the run's model from its own events. (#178)
 - `styx view` can index and show child runs from the parent session log. `styx view <session>
   --runs` prints one row per child run in start order with run id, role, status, turns, refused
   count, and the brief's first line; a session with no runs prints `no child runs` and exits `0`.

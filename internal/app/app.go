@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -248,9 +249,15 @@ type Harness struct {
 	// this session, so a second CheckForUpdate never re-renders it.
 	updateNotified bool
 
-	// provider is the deferred model client, or nil when a client was injected
-	// (tests). It reports the provider's health to the status bar (§1).
-	provider *lazyModelClient
+	// provider is the per-provider deferred client pool, or nil when a client
+	// was injected (tests). It reports each provider's health (§1, §5).
+	provider *providerPool
+	// env reads an environment variable; stored so /status can report
+	// credential presence without exposing a value.
+	env func(string) string
+	// unpriced records that at least one turn was produced by a model with no
+	// configured rate, so the cost readout says cost — rather than $0.0000.
+	unpriced bool
 
 	// Wired once at Build and reused across mode switches.
 	client       model.ModelClient
@@ -382,6 +389,16 @@ func Build(ctx context.Context, opts Options) (*Harness, error) {
 		return nil, err
 	}
 
+	// The STYX_BASE_URL testing shim is subject to the endpoint scheme rule
+	// too (docs/providers-and-routing.md §2.2, §2.4).
+	if override := strings.TrimSpace(env("STYX_BASE_URL")); override != "" {
+		if _, ok := cfg.ProviderByName(config.DefaultProviderName); ok {
+			if err := config.ValidateProviderBaseURL(override); err != nil {
+				return nil, fmt.Errorf("styx: STYX_BASE_URL: %w", err)
+			}
+		}
+	}
+
 	// A budgeted run must be able to price every turn it makes, so a model with
 	// no configured rate refuses here — before the container is created
 	// (docs/budget-cap.md §2.1). A run without a cap never asks.
@@ -489,6 +506,7 @@ func Build(ctx context.Context, opts Options) (*Harness, error) {
 		session:      session,
 		client:       client,
 		provider:     provider,
+		env:          env,
 		memory:       mem,
 		model:        cfg.Model,
 		skillCatalog: catalog,
@@ -503,7 +521,7 @@ func Build(ctx context.Context, opts Options) (*Harness, error) {
 		fetcher:              opts.Fetcher,
 		logFetcher:           opts.LogFetcher,
 	}
-	h.compactor = newCompactor(cfg, client, h.currentModel, h.emit)
+	h.compactor = h.newCompactorFor(cfg.Model)
 	// Remote MCP authorizations live per project, outside the repository, and
 	// every authorize/refresh/revoke is audited through the session trail
 	// (docs/mcp-remote-and-oauth.md §6, §9).
@@ -569,12 +587,22 @@ func checkBudgetModel(cfg *config.Config, maxBudget float64) error {
 	if maxBudget <= 0 {
 		return nil
 	}
-	m, ok := cfg.ModelByID(cfg.Model)
-	if !ok {
-		return fmt.Errorf("--max-budget needs a priced model, and %q is not in the pinned model set", cfg.Model)
+	var unpriced []string
+	for _, id := range cfg.ReachableModels() {
+		m, ok := cfg.ModelByID(id)
+		if !ok {
+			return fmt.Errorf("--max-budget needs a priced model, and %q is not in the pinned model set", id)
+		}
+		if !m.Priced() {
+			unpriced = append(unpriced, m.ID)
+		}
 	}
-	if !m.Priced() {
-		return fmt.Errorf("--max-budget cannot price model %q: set input_per_million, output_per_million, or cache_hit_per_million for it in the config", m.ID)
+	if len(unpriced) > 0 {
+		quoted := make([]string, len(unpriced))
+		for i, id := range unpriced {
+			quoted[i] = fmt.Sprintf("%q", id)
+		}
+		return fmt.Errorf("--max-budget cannot price model(s) %s: set input_per_million, output_per_million, or cache_hit_per_million for each in the config", strings.Join(quoted, ", "))
 	}
 	return nil
 }
@@ -848,12 +876,14 @@ func (h *Harness) configure() error {
 	// session's loop options, so a nested run is governed by the same policy
 	// engine, audit trail, operator, and container as the main loop.
 	dispatcher := subagent.New(subagent.Config{
-		Client:   h.client,
-		Registry: base,
-		Engine:   engine,
-		Audit:    h.audit,
-		Options:  h.loopOptions(),
-		Emit:     h.emit,
+		Client:       h.client,
+		Registry:     base,
+		Engine:       engine,
+		Audit:        h.audit,
+		Options:      h.loopOptions(),
+		Emit:         h.emit,
+		ModelForRole: h.routeModel,
+		CompactorFor: h.newCompactorFor,
 		ExploitAllowed: func() bool {
 			_, eng := h.modeAndEngagement()
 			return eng != nil && eng.ROE().ExploitAllowed
@@ -1114,22 +1144,38 @@ func (h *Harness) loopOptions() []agent.LoopOption {
 	)
 }
 
-// newCompactor builds the session's context compactor from the merged config
-// and the active model's context window (§4.5, §3.1). The compactor is
-// stateless, so one instance is shared by the main and subagent loops; the
-// model resolver lets a mid-session /model swap reach both compaction and its
-// summarizer, and the emitter folds compaction spend into the session cost.
-func newCompactor(cfg *config.Config, client model.ModelClient, modelID func() string, emit func(sessions.Event)) *agent.Compactor {
-	window := 0
-	if m, ok := cfg.ModelByID(cfg.Model); ok {
-		window = m.ContextWindow
+// routeModel resolves a role's model at call time: an explicit route, else the
+// current root model (docs/providers-and-routing.md §4.1).
+func (h *Harness) routeModel(role string) string {
+	if id, ok := h.Config.Routing[role]; ok && id != "" {
+		return id
 	}
+	return h.currentModel()
+}
+
+// summarizerModel resolves the summarizer role's model: an explicit route,
+// else the current root model.
+func (h *Harness) summarizerModel() string { return h.routeModel("summarizer") }
+
+// modelWindow returns a configured model's context window, zero when unknown.
+func (h *Harness) modelWindow(id string) int {
+	if m, ok := h.Config.ModelByID(id); ok {
+		return m.ContextWindow
+	}
+	return 0
+}
+
+// newCompactorFor builds a compactor sized to one run's model window with its
+// summarizer input clipped at min(run, summarizer) (§4.5). Instances are cheap
+// and stateless, so each run gets its own.
+func (h *Harness) newCompactorFor(modelID string) *agent.Compactor {
 	return agent.NewCompactor(agent.CompactionSettings{
-		Mode:          cfg.Compaction.Mode,
-		Threshold:     cfg.Compaction.Threshold,
-		KeepTurns:     cfg.Compaction.KeepTurns,
-		ContextWindow: window,
-	}, agent.NewDynamicModelSummarizer(client, modelID, agent.WithSummarizerUsageEmitter(emit)), nil)
+		Mode:             h.Config.Compaction.Mode,
+		Threshold:        h.Config.Compaction.Threshold,
+		KeepTurns:        h.Config.Compaction.KeepTurns,
+		ContextWindow:    h.modelWindow(modelID),
+		SummarizerWindow: h.modelWindow(h.summarizerModel()),
+	}, agent.NewDynamicModelSummarizer(h.client, h.summarizerModel, agent.WithSummarizerUsageEmitter(h.emit)), nil)
 }
 
 // Spend reports the run's accumulated model spend and the ceiling it is
@@ -1427,40 +1473,12 @@ func (h *Harness) ListEngagementFiles() []string {
 // demand"): the API key and the GET /models served-model check are deferred,
 // so a missing key or an unreachable provider no longer refuses to start. The
 // reporter carries the degraded marker into the status bar.
-func modelClient(cfg *config.Config, opts Options, env func(string) string) (model.ModelClient, *lazyModelClient) {
+func modelClient(cfg *config.Config, opts Options, env func(string) string) (model.ModelClient, *providerPool) {
 	if opts.Client != nil {
 		return opts.Client, nil
 	}
-	// A missing key is known without a network call, so surface it in the
-	// status bar before the first turn rather than waiting for a prompt to
-	// fail.
-	initial := ""
-	if strings.TrimSpace(env("DEEPSEEK_API_KEY")) == "" {
-		initial = "no api key"
-	}
-	lazy := newLazyModelClient(func(ctx context.Context) (model.ModelClient, error) {
-		key := strings.TrimSpace(env("DEEPSEEK_API_KEY"))
-		if key == "" {
-			return nil, fmt.Errorf("%w: DEEPSEEK_API_KEY is not set; set it and retry the prompt (§10.5: secrets are env-only)", errNoAPIKey)
-		}
-		baseURL := strings.TrimSpace(env("STYX_BASE_URL"))
-		client, err := model.NewDeepSeek(model.DeepSeekConfig{
-			APIKey:       key,
-			BaseURL:      baseURL,
-			Models:       cfg.ModelInfo(),
-			DefaultModel: cfg.Model,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if !opts.SkipModelCheck {
-			if err := client.Validate(ctx); err != nil {
-				return nil, fmt.Errorf("styx: model validation failed: %w", err)
-			}
-		}
-		return client, nil
-	}, initial)
-	return lazy, lazy
+	pool := newProviderPool(cfg, opts, env)
+	return pool, pool
 }
 
 // allowedEgress is the container egress allowlist (§5.2): the engagement's
@@ -2044,14 +2062,24 @@ func (h *Harness) recordUsage(ev sessions.Event) {
 	if id == "" {
 		id = h.model
 	}
-	if info, ok := h.Config.ModelByID(id); ok {
-		h.cost += info.Info().Pricing.Cost(model.Usage{
-			PromptTokens:     ev.PromptTokens,
-			CompletionTokens: ev.CompletionTokens,
-			CacheHitTokens:   ev.CacheHitTokens,
-			CacheMissTokens:  ev.CacheMissTokens,
-		}, h.now())
+	m, ok := h.Config.ModelByID(id)
+	if !ok || !m.Priced() {
+		// No configured rate: the cost readout says cost — rather than
+		// claiming the turns were free (§3.4).
+		h.unpriced = true
+		return
 	}
+	info, ok := h.Config.ModelInfoByID(id)
+	if !ok {
+		h.unpriced = true
+		return
+	}
+	h.cost += info.Pricing.Cost(model.Usage{
+		PromptTokens:     ev.PromptTokens,
+		CompletionTokens: ev.CompletionTokens,
+		CacheHitTokens:   ev.CacheHitTokens,
+		CacheMissTokens:  ev.CacheMissTokens,
+	}, h.now())
 }
 
 // Usage returns the session's accumulated token accounting.
@@ -2072,10 +2100,13 @@ func (h *Harness) Cost() float64 {
 // turn reports usage.
 func (h *Harness) costText() string {
 	h.mu.Lock()
-	usage, cost := h.usage, h.cost
+	usage, cost, unpriced := h.usage, h.cost, h.unpriced
 	h.mu.Unlock()
 	if usage.TotalTokens == 0 {
 		return ""
+	}
+	if unpriced {
+		return "cost —"
 	}
 	return fmt.Sprintf("cost $%.4f", cost)
 }
@@ -2084,13 +2115,29 @@ func (h *Harness) costText() string {
 // the pricing (§3.1).
 func (h *Harness) usageText() string {
 	h.mu.Lock()
-	usage, cost := h.usage, h.cost
+	usage, cost, unpriced := h.usage, h.cost, h.unpriced
 	h.mu.Unlock()
 	if usage.TotalTokens == 0 {
 		return "cost:     no model usage recorded yet"
 	}
+	if unpriced {
+		return fmt.Sprintf("cost:     — (%d prompt, %d completion; cache %d hit / %d miss)",
+			usage.PromptTokens, usage.CompletionTokens, usage.CacheHitTokens, usage.CacheMissTokens)
+	}
 	return fmt.Sprintf("cost:     $%.4f (%d prompt, %d completion; cache %d hit / %d miss)",
 		cost, usage.PromptTokens, usage.CompletionTokens, usage.CacheHitTokens, usage.CacheMissTokens)
+}
+
+// printDegradedCapabilities emits one `styx: ` line per provider that cannot
+// enforce strict tool schemas, after the identity line and before the first
+// turn (docs/providers-and-routing.md §6).
+func (h *Harness) printDegradedCapabilities(w io.Writer) {
+	if h.provider == nil {
+		return
+	}
+	for _, p := range h.provider.degradedStrictProviders() {
+		_, _ = fmt.Fprintf(w, "styx: provider %s: no strict tool schemas — arguments validated by the repair layer only\n", p.Name)
+	}
 }
 
 // packDetection is the harness-decided pack evidence for the current prefix
@@ -2422,10 +2469,15 @@ func (h *Harness) Resume(id string) (sessions.Summary, error) {
 // statusText is the /status rendering.
 func (h *Harness) statusText() string {
 	mode, eng := h.modeAndEngagement()
+	current := h.currentModel()
+	modelLine := current
+	if m, ok := h.Config.ModelByID(current); ok {
+		modelLine = fmt.Sprintf("%s (%s)", current, m.EffectiveProvider())
+	}
 	lines := []string{
 		fmt.Sprintf("mode:     %s", mode),
 		fmt.Sprintf("packs:    %s", h.packStatus()),
-		fmt.Sprintf("model:    %s", h.currentModel()),
+		fmt.Sprintf("model:    %s", modelLine),
 		fmt.Sprintf("session:  %s", h.SessionID()),
 		fmt.Sprintf("project:  %s", h.WorkDir),
 	}
@@ -2443,6 +2495,68 @@ func (h *Harness) statusText() string {
 	for _, s := range h.MCPServers() {
 		lines = append(lines, fmt.Sprintf("mcp:      %s %s (%s)", s.Name, s.Status, s.Detail))
 	}
+	lines = append(lines, h.providerLines()...)
+	lines = append(lines, h.routingLines(current)...)
 	lines = append(lines, fmt.Sprintf("messages: %d", len(h.Messages())))
 	return strings.Join(lines, "\n")
+}
+
+// providerLines is /status's provider block: each endpoint's host, credential
+// presence (set/absent, never a value), capabilities, and billing clock.
+func (h *Harness) providerLines() []string {
+	var lines []string
+	for _, p := range h.Config.Providers {
+		host := p.BaseURL
+		if u, err := url.Parse(p.BaseURL); err == nil && u.Host != "" {
+			host = u.Host
+		}
+		cred := "absent"
+		if p.APIKeyEnv != "" && h.env != nil && strings.TrimSpace(h.env(p.APIKeyEnv)) != "" {
+			cred = "set"
+		}
+		var caps []string
+		if p.Capabilities.StrictTools {
+			caps = append(caps, "strict_tools")
+		}
+		if p.Capabilities.Reasoning {
+			caps = append(caps, "reasoning")
+		}
+		capText := "none"
+		if len(caps) > 0 {
+			capText = strings.Join(caps, ",")
+		}
+		lines = append(lines, fmt.Sprintf("provider: %s  %s  credential %s  capabilities %s  billing %s",
+			p.Name, host, cred, capText, p.Billing))
+		if !p.Capabilities.StrictTools {
+			lines = append(lines, fmt.Sprintf("provider: %s  no strict tool schemas — arguments validated by the repair layer only", p.Name))
+		}
+	}
+	return lines
+}
+
+// routingLines is /status's routing block: one line per role whose model
+// differs from the root's, role → model (provider).
+func (h *Harness) routingLines(current string) []string {
+	roles := make([]string, 0, len(h.Config.Routing))
+	for role := range h.Config.Routing {
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
+	var lines []string
+	for _, role := range roles {
+		id := h.Config.Routing[role]
+		if id == "" || id == current {
+			continue
+		}
+		provider := ""
+		if m, ok := h.Config.ModelByID(id); ok {
+			provider = m.EffectiveProvider()
+		}
+		if provider != "" {
+			lines = append(lines, fmt.Sprintf("route:    %s → %s (%s)", role, id, provider))
+		} else {
+			lines = append(lines, fmt.Sprintf("route:    %s → %s", role, id))
+		}
+	}
+	return lines
 }

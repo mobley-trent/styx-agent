@@ -29,12 +29,30 @@ const (
 	DefaultMaxRetries = 5
 )
 
+// ProviderSpec is the declared provider facts the client is configured with
+// (docs/providers-and-routing.md §2). The zero value with DeepSeekConfig.Provider
+// nil preserves the legacy DeepSeek behaviour.
+type ProviderSpec struct {
+	// Name names the provider in errors and status.
+	Name string
+	// StrictTools enables schema-enforced tool arguments on the wire.
+	StrictTools bool
+	// Reasoning enables the separate reasoning_content channel.
+	Reasoning bool
+	// StrictPath is appended to BaseURL for strict-tool requests.
+	StrictPath string
+}
+
 // Info is one pinned model's configuration. Model IDs are configuration,
 // never aliases, and carry the context-window size the compaction trigger
 // rescales from (§3.1).
 type Info struct {
-	// ID is the pinned API model ID, e.g. "deepseek-flash".
+	// ID is styx's identity key for the model, e.g. "deepseek-flash".
 	ID string
+	// Provider names the provider this model belongs to.
+	Provider string
+	// WireModel is the string sent to the provider; empty means ID.
+	WireModel string
 	// ContextWindow is the model's context size in tokens.
 	ContextWindow int
 	// Pricing is the model's peak per-million-token rates.
@@ -56,6 +74,10 @@ type DeepSeekConfig struct {
 	// HTTPClient overrides the default client (tests inject one). Nil keeps the
 	// SDK default.
 	HTTPClient *http.Client
+	// Provider, when non-nil, carries the declared provider facts. Nil keeps
+	// the legacy DeepSeek defaults (strict tools, reasoning, beta path, required
+	// API key).
+	Provider *ProviderSpec
 }
 
 // DeepSeekClient is the concrete ModelClient for the DeepSeek API, built on
@@ -63,12 +85,13 @@ type DeepSeekConfig struct {
 // retries are disabled so the §3.3 policy (jittered exponential backoff, max 5
 // attempts) is the only one in force and is fully testable.
 type DeepSeekClient struct {
-	cfg   DeepSeekConfig
-	beta  string
-	byID  map[string]Info
-	inner openai.Client
-	retry retryPolicy
-	now   func() time.Time
+	cfg      DeepSeekConfig
+	provider ProviderSpec
+	beta     string
+	byID     map[string]Info
+	inner    openai.Client
+	retry    retryPolicy
+	now      func() time.Time
 }
 
 var _ ModelClient = (*DeepSeekClient)(nil)
@@ -109,7 +132,20 @@ func WithDeepSeekClock(now func() time.Time) DeepSeekOption {
 // call Validate for the startup check against GET /models — so it is safe to
 // construct in tests and wire before any I/O.
 func NewDeepSeek(cfg DeepSeekConfig, opts ...DeepSeekOption) (*DeepSeekClient, error) {
-	if strings.TrimSpace(cfg.APIKey) == "" {
+	legacy := cfg.Provider == nil
+	provider := ProviderSpec{}
+	if legacy {
+		provider = ProviderSpec{
+			Name:        "deepseek",
+			StrictTools: true,
+			Reasoning:   true,
+			StrictPath:  DefaultBetaPath,
+		}
+	} else {
+		provider = *cfg.Provider
+	}
+	provider.StrictPath = strings.Trim(provider.StrictPath, "/")
+	if legacy && strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("model: DeepSeek API key is required")
 	}
 	if len(cfg.Models) == 0 {
@@ -119,11 +155,16 @@ func NewDeepSeek(cfg DeepSeekConfig, opts ...DeepSeekOption) (*DeepSeekClient, e
 	if base == "" {
 		base = DefaultDeepSeekBaseURL
 	}
+	beta := base
+	if provider.StrictPath != "" {
+		beta = base + "/" + provider.StrictPath
+	}
 
 	c := &DeepSeekClient{
-		cfg:  cfg,
-		beta: base + "/" + DefaultBetaPath,
-		byID: make(map[string]Info, len(cfg.Models)),
+		cfg:      cfg,
+		provider: provider,
+		beta:     beta,
+		byID:     make(map[string]Info, len(cfg.Models)),
 		retry: retryPolicy{
 			maxAttempts: DefaultMaxRetries,
 			backoff:     jitteredExponential,
@@ -134,6 +175,9 @@ func NewDeepSeek(cfg DeepSeekConfig, opts ...DeepSeekOption) (*DeepSeekClient, e
 	for _, info := range cfg.Models {
 		if strings.TrimSpace(info.ID) == "" {
 			return nil, errors.New("model: a pinned model has an empty ID")
+		}
+		if info.WireModel == "" {
+			info.WireModel = info.ID
 		}
 		c.byID[info.ID] = info
 	}
@@ -147,10 +191,16 @@ func NewDeepSeek(cfg DeepSeekConfig, opts ...DeepSeekOption) (*DeepSeekClient, e
 	}
 
 	sdkOpts := []option.RequestOption{
-		option.WithAPIKey(cfg.APIKey),
 		option.WithBaseURL(base),
 		// The §3.3 retry policy is ours; two retriers would fight.
 		option.WithMaxRetries(0),
+	}
+	if strings.TrimSpace(cfg.APIKey) != "" {
+		sdkOpts = append(sdkOpts, option.WithAPIKey(cfg.APIKey))
+	} else {
+		// Empty APIKey is a declaration of no credential, not a fallback to
+		// a vendor default environment variable (§2.2).
+		sdkOpts = append(sdkOpts, option.WithHeaderDel("authorization"))
 	}
 	if cfg.HTTPClient != nil {
 		sdkOpts = append(sdkOpts, option.WithHTTPClient(cfg.HTTPClient))
@@ -178,12 +228,20 @@ func (c *DeepSeekClient) Validate(ctx context.Context) error {
 	}
 	var missing []string
 	for _, info := range c.cfg.Models {
-		if !available[info.ID] {
-			missing = append(missing, info.ID)
+		wire := info.WireModel
+		if wire == "" {
+			wire = info.ID
+		}
+		if !available[wire] {
+			missing = append(missing, wire)
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("%w: not offered by the provider: %s", ErrUnknownModel, strings.Join(missing, ", "))
+		name := c.provider.Name
+		if name != "" {
+			name = " (provider " + name + ")"
+		}
+		return fmt.Errorf("%w%s: not offered by the provider: %s", ErrUnknownModel, name, strings.Join(missing, ", "))
 	}
 	return nil
 }
@@ -204,11 +262,12 @@ func (c *DeepSeekClient) StreamTurn(ctx context.Context, req ModelRequest) (<-ch
 	if err := validateRequest(req); err != nil {
 		return nil, err
 	}
-	if _, ok := c.byID[req.Model]; !ok {
+	info, ok := c.byID[req.Model]
+	if !ok {
 		return nil, fmt.Errorf("%w: %q is not in the pinned set", ErrUnknownModel, req.Model)
 	}
 
-	params, opts, err := c.wireParams(req)
+	params, opts, err := c.wireParams(req, info)
 	if err != nil {
 		return nil, err
 	}
@@ -244,13 +303,17 @@ func (c *DeepSeekClient) StreamTurn(ctx context.Context, req ModelRequest) (<-ch
 
 // wireParams translates a ModelRequest into openai-go parameters, and selects
 // the strict-mode endpoint when any tool is strict (§3.3).
-func (c *DeepSeekClient) wireParams(req ModelRequest) (openai.ChatCompletionNewParams, []option.RequestOption, error) {
+func (c *DeepSeekClient) wireParams(req ModelRequest, info Info) (openai.ChatCompletionNewParams, []option.RequestOption, error) {
 	messages, err := wireMessages(req.Messages)
 	if err != nil {
 		return openai.ChatCompletionNewParams{}, nil, err
 	}
+	wireModel := info.WireModel
+	if wireModel == "" {
+		wireModel = req.Model
+	}
 	params := openai.ChatCompletionNewParams{
-		Model:    req.Model,
+		Model:    wireModel,
 		Messages: messages,
 		// DeepSeek returns usage only when asked (§3.1: cache-token fields).
 		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: param.NewOpt(true)},
@@ -264,18 +327,21 @@ func (c *DeepSeekClient) wireParams(req ModelRequest) (openai.ChatCompletionNewP
 
 	strict := false
 	for _, t := range req.Tools {
-		tool, err := wireTool(t)
+		// A provider without strict_tools receives ordinary descriptors: the
+		// repair layer is the only argument validation (§6).
+		useStrict := t.Strict && c.provider.StrictTools
+		tool, err := wireTool(t, useStrict)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, nil, err
 		}
-		if t.Strict {
+		if useStrict {
 			strict = true
 		}
 		params.Tools = append(params.Tools, tool)
 	}
 
 	var opts []option.RequestOption
-	if strict {
+	if strict && c.provider.StrictPath != "" {
 		opts = append(opts, option.WithBaseURL(c.beta))
 	}
 	return params, opts, nil
@@ -316,12 +382,12 @@ func wireMessages(msgs []Message) ([]openai.ChatCompletionMessageParamUnion, err
 }
 
 // wireTool maps a tool descriptor, decoding its raw JSON Schema.
-func wireTool(t Tool) (openai.ChatCompletionToolParam, error) {
+func wireTool(t Tool, strict bool) (openai.ChatCompletionToolParam, error) {
 	fn := openai.FunctionDefinitionParam{
 		Name:        t.Name,
 		Description: param.NewOpt(t.Description),
 	}
-	fn.Strict = param.NewOpt(t.Strict)
+	fn.Strict = param.NewOpt(strict)
 	if len(t.Parameters) > 0 {
 		var schema map[string]any
 		if err := json.Unmarshal(t.Parameters, &schema); err != nil {
@@ -350,9 +416,11 @@ func (c *DeepSeekClient) pump(ctx context.Context, stream *ssestream.Stream[open
 		chunk := stream.Current()
 
 		for _, choice := range chunk.Choices {
-			if reasoning := reasoningDelta(choice.Delta); reasoning != "" {
-				if !c.emit(ctx, ch, StreamEvent{Kind: EventReasoningDelta, Reasoning: reasoning, At: c.now()}) {
-					return
+			if c.provider.Reasoning {
+				if reasoning := reasoningDelta(choice.Delta); reasoning != "" {
+					if !c.emit(ctx, ch, StreamEvent{Kind: EventReasoningDelta, Reasoning: reasoning, At: c.now()}) {
+						return
+					}
 				}
 			}
 			if choice.Delta.Content != "" {

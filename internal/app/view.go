@@ -306,11 +306,11 @@ func priceUsage(cfg *config.Config, ev sessions.Event) (float64, bool) {
 	if cfg == nil {
 		return 0, false
 	}
-	m, ok := cfg.ModelByID(ev.Model)
+	info, ok := cfg.ModelInfoByID(ev.Model)
 	if !ok {
 		return 0, false
 	}
-	return m.Info().Pricing.Cost(model.Usage{
+	return info.Pricing.Cost(model.Usage{
 		PromptTokens:     ev.PromptTokens,
 		CompletionTokens: ev.CompletionTokens,
 		CacheHitTokens:   ev.CacheHitTokens,
@@ -399,6 +399,9 @@ func runViewLines(projectDir, sessionID, project string, run sessions.Run, event
 		fmt.Sprintf("# Child run %s — session %s", run.RunID, sessionID),
 		"",
 		fmt.Sprintf("session %s · project %s · role %s · status %s", sessionID, project, run.Role, run.Status),
+	}
+	if run.Model != "" {
+		lines = append(lines, "model "+run.Model)
 	}
 	facts := []string{"started " + runTime(run.Started)}
 	if !run.Closed.IsZero() {

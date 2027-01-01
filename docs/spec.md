@@ -1020,7 +1020,9 @@ fresh effort if the destination is redrawn:
 - **User-space netstack egress (gVisor-style)** — specced as the v1.x hardening path
   (§5.2), not required for v1.
 - **Automated quality evals, fuzzing, TUI e2e automation** — post-v1 (§11.4–11.5).
-- **macOS notarization, nightly channels, additional model providers** — v1.x+ territory.
+- **macOS notarization, nightly channels** — v1.x+ territory. Additional model providers are
+  no longer out of scope: v1.3 declares OpenAI-compatible providers beside DeepSeek
+  ([`docs/providers-and-routing.md`](providers-and-routing.md), ADR-0002, ADR-0022).
 
 ---
 

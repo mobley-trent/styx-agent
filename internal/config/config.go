@@ -13,11 +13,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/mobley-trent/styx-agent/internal/agent/subagent"
 	"github.com/mobley-trent/styx-agent/internal/model"
 	"github.com/mobley-trent/styx-agent/internal/policy"
 )
@@ -39,12 +41,59 @@ const (
 	DefaultCompactionKeepTurns = 10
 )
 
+// Provider is one declared model endpoint (docs/providers-and-routing.md §2).
+// It names the endpoint, the environment variable its credential is read from,
+// its declared capabilities, and its billing clock.
+type Provider struct {
+	// Name is unique within the config and names the provider in errors,
+	// /status, and the status bar.
+	Name string
+	// BaseURL is the OpenAI-compatible base; trailing slash trimmed, a path
+	// preserved as written.
+	BaseURL string
+	// APIKeyEnv names the environment variable holding the credential. Empty
+	// means no credential is sent.
+	APIKeyEnv string
+	// Capabilities is the closed capability set.
+	Capabilities Capabilities
+	// Billing is BillingPeakHalved or BillingFlat.
+	Billing string
+	// StrictPath is appended to BaseURL for strict-tool requests.
+	StrictPath string
+}
+
+// Capabilities is a provider's declared capability set (§2.3). Absent keys
+// mean the less capable behaviour.
+type Capabilities struct {
+	// StrictTools enables schema-enforced tool arguments on the wire.
+	StrictTools bool
+	// Reasoning enables the separate reasoning_content channel.
+	Reasoning bool
+}
+
+// Billing clock values (§3.3).
+const (
+	// BillingPeakHalved applies DeepSeek's weekday peak windows and halves
+	// off-peak.
+	BillingPeakHalved = model.BillingPeakHalved
+	// BillingFlat charges the stated rates at any hour (the default).
+	BillingFlat = model.BillingFlat
+)
+
+// DefaultProviderName is the provider a model with no provider key names.
+const DefaultProviderName = "deepseek"
+
 // Model is one pinned model in the operator's configuration (§3.1). Model IDs
 // are pinned, never aliases, and carry the context-window size the compaction
 // trigger rescales from.
 type Model struct {
-	// ID is the API model ID ("deepseek-flash").
+	// ID is styx's identity key for the model ("deepseek-flash").
 	ID string `yaml:"id"`
+	// Provider names the provider this model belongs to; empty means
+	// DefaultProviderName.
+	Provider string `yaml:"provider"`
+	// WireModel is the string sent to the provider; empty defaults to ID.
+	WireModel string `yaml:"wire_model"`
 	// ContextWindow is the model's context size in tokens.
 	ContextWindow int `yaml:"context_window"`
 	// InputPerMillion is the peak cache-miss prompt rate, USD per 1M tokens.
@@ -63,16 +112,57 @@ func (m Model) Priced() bool {
 	return m.InputPerMillion != 0 || m.OutputPerMillion != 0 || m.CacheHitPerMillion != 0
 }
 
-// Info maps a configured model onto the model layer's descriptor (§3.2).
+// EffectiveProvider is the provider name the model resolves to.
+func (m Model) EffectiveProvider() string {
+	if strings.TrimSpace(m.Provider) == "" {
+		return DefaultProviderName
+	}
+	return m.Provider
+}
+
+// EffectiveWireModel is the string sent to the provider (§3.1).
+func (m Model) EffectiveWireModel() string {
+	if strings.TrimSpace(m.WireModel) == "" {
+		return m.ID
+	}
+	return m.WireModel
+}
+
+// Info maps a configured model onto the model layer's descriptor with the
+// built-in DeepSeek provider's facts as the legacy default. Config.ModelInfo
+// uses the configured provider's facts instead.
 func (m Model) Info() model.Info {
+	p := deepseekProvider()
+	return m.info(p)
+}
+
+// info maps a model onto the model layer's descriptor with its provider's
+// billing clock and wire identity.
+func (m Model) info(p Provider) model.Info {
 	return model.Info{
 		ID:            m.ID,
+		Provider:      p.Name,
+		WireModel:     m.EffectiveWireModel(),
 		ContextWindow: m.ContextWindow,
 		Pricing: model.Pricing{
 			InputPerMillion:    m.InputPerMillion,
 			OutputPerMillion:   m.OutputPerMillion,
 			CacheHitPerMillion: m.CacheHitPerMillion,
+			Billing:            p.Billing,
 		},
+	}
+}
+
+// deepseekProvider is the built-in default provider entry.
+func deepseekProvider() Provider {
+	//nolint:gosec // APIKeyEnv is an environment variable name, not a credential.
+	return Provider{
+		Name:         DefaultProviderName,
+		BaseURL:      model.DefaultDeepSeekBaseURL,
+		APIKeyEnv:    "DEEPSEEK_API_KEY",
+		Capabilities: Capabilities{StrictTools: true, Reasoning: true},
+		Billing:      BillingPeakHalved,
+		StrictPath:   model.DefaultBetaPath,
 	}
 }
 
@@ -89,10 +179,15 @@ type Compaction struct {
 // Config is the merged, validated configuration: built-in defaults, then the
 // global file, then the project file (§10.3: project wins on conflict).
 type Config struct {
+	// Providers is the declared provider set (docs/providers-and-routing.md §2).
+	Providers []Provider
 	// Models is the pinned model set.
 	Models []Model
 	// Model is the default model ID; it must name one of Models.
 	Model string
+	// Routing maps a role ("summarizer" or a preset name) to a model ID (§4).
+	// An absent role follows the root model.
+	Routing map[string]string
 	// Compaction is the context-management settings.
 	Compaction Compaction
 	// UpdateNotifier enables the single releases-latest fetch (§12.3).
@@ -226,9 +321,11 @@ const (
 // auto compaction at the spec's threshold, and the update notifier on.
 func Defaults() *Config {
 	return &Config{
+		Providers: []Provider{deepseekProvider()},
 		Models: []Model{
 			{
 				ID:                 model.DefaultModelID,
+				Provider:           DefaultProviderName,
 				ContextWindow:      1_000_000,
 				InputPerMillion:    0.30,
 				OutputPerMillion:   1.20,
@@ -236,6 +333,7 @@ func Defaults() *Config {
 			},
 			{
 				ID:                 "deepseek-v4-pro",
+				Provider:           DefaultProviderName,
 				ContextWindow:      1_000_000,
 				InputPerMillion:    1.32,
 				OutputPerMillion:   3.96,
@@ -324,13 +422,27 @@ func readFile(path string) (*fileDoc, error) {
 // "absent" is distinguishable from "set to the zero value": only values the
 // operator actually declared override the layer beneath.
 type fileDoc struct {
-	Model          *string         `yaml:"model"`
-	Models         []Model         `yaml:"models"`
-	Compaction     *compactionDoc  `yaml:"compaction"`
-	UpdateNotifier *bool           `yaml:"update_notifier"`
-	Permissions    *permissionsDoc `yaml:"permissions"`
-	Container      *containerDoc   `yaml:"container"`
-	MCP            *mcpDoc         `yaml:"mcp"`
+	Model          *string           `yaml:"model"`
+	Models         []Model           `yaml:"models"`
+	Providers      []providerDoc     `yaml:"providers"`
+	Routing        map[string]string `yaml:"routing"`
+	Compaction     *compactionDoc    `yaml:"compaction"`
+	UpdateNotifier *bool             `yaml:"update_notifier"`
+	Permissions    *permissionsDoc   `yaml:"permissions"`
+	Container      *containerDoc     `yaml:"container"`
+	MCP            *mcpDoc           `yaml:"mcp"`
+}
+
+// providerDoc is one declared provider block (docs/providers-and-routing.md
+// §2.1). Capabilities is a closed map so an unknown key is refused rather than
+// silently ignored.
+type providerDoc struct {
+	Name         *string         `yaml:"name"`
+	BaseURL      *string         `yaml:"base_url"`
+	APIKeyEnv    *string         `yaml:"api_key_env"`
+	Capabilities map[string]bool `yaml:"capabilities"`
+	Billing      *string         `yaml:"billing"`
+	StrictPath   *string         `yaml:"strict_path"`
 }
 
 // mcpDoc is the MCP server block (§5.5).
@@ -387,11 +499,30 @@ type ruleDoc struct {
 // that cannot be read (a malformed duration) is an error: half-applying it
 // would silently ignore what the operator wrote.
 func (c *Config) apply(doc *fileDoc) error {
+	if doc.Providers != nil {
+		// Providers replace wholesale, like permissions and mcp: the block is
+		// a complete declaration, not an append (§2.1).
+		providers := make([]Provider, 0, len(doc.Providers))
+		for i, d := range doc.Providers {
+			p, err := providerFromDoc(d)
+			if err != nil {
+				return fmt.Errorf("config: providers[%d]: %w", i, err)
+			}
+			providers = append(providers, p)
+		}
+		c.Providers = providers
+	}
 	if doc.Models != nil {
 		c.Models = append([]Model(nil), doc.Models...)
 	}
 	if doc.Model != nil {
 		c.Model = *doc.Model
+	}
+	if doc.Routing != nil {
+		c.Routing = make(map[string]string, len(doc.Routing))
+		for k, v := range doc.Routing {
+			c.Routing[k] = v
+		}
 	}
 	if doc.Compaction != nil {
 		if doc.Compaction.Mode != nil {
@@ -441,6 +572,41 @@ func (c *Config) apply(doc *fileDoc) error {
 		}
 	}
 	return nil
+}
+
+// providerFromDoc reads one declared provider block and applies §2.1's
+// defaults. Capabilities is a closed enum: an unknown key is a config error.
+func providerFromDoc(d providerDoc) (Provider, error) {
+	p := Provider{Billing: BillingFlat}
+	if d.Name != nil {
+		p.Name = strings.TrimSpace(*d.Name)
+	}
+	if d.BaseURL != nil {
+		p.BaseURL = strings.TrimRight(strings.TrimSpace(*d.BaseURL), "/")
+	}
+	if d.APIKeyEnv != nil {
+		p.APIKeyEnv = strings.TrimSpace(*d.APIKeyEnv)
+	}
+	for key, value := range d.Capabilities {
+		switch key {
+		case "strict_tools":
+			p.Capabilities.StrictTools = value
+		case "reasoning":
+			p.Capabilities.Reasoning = value
+		default:
+			return Provider{}, fmt.Errorf("unknown capability %q: want strict_tools or reasoning", key)
+		}
+	}
+	if d.Billing != nil {
+		p.Billing = strings.TrimSpace(*d.Billing)
+		if p.Billing == "" {
+			p.Billing = BillingFlat
+		}
+	}
+	if d.StrictPath != nil {
+		p.StrictPath = strings.Trim(strings.TrimSpace(*d.StrictPath), "/")
+	}
+	return p, nil
 }
 
 // mcpServerFromDoc reads one declared server and resolves the values inference
@@ -527,6 +693,9 @@ func parseMCPDuration(key, raw string) (time.Duration, error) {
 // validate rejects a merged config the harness cannot run. It runs after the
 // merge so a value from either layer is checked once.
 func (c *Config) validate() error {
+	if err := c.validateProviders(); err != nil {
+		return err
+	}
 	if len(c.Models) == 0 {
 		return errors.New("config: models: at least one pinned model is required")
 	}
@@ -542,12 +711,18 @@ func (c *Config) validate() error {
 		if m.ContextWindow <= 0 {
 			return fmt.Errorf("config: models[%d] (%s): context_window must be positive", i, m.ID)
 		}
+		if _, ok := c.ProviderByName(m.EffectiveProvider()); !ok {
+			return fmt.Errorf("config: models[%d] (%s): unknown provider %q", i, m.ID, m.EffectiveProvider())
+		}
 	}
 	if c.Model == "" {
 		return errors.New("config: model: a default model ID is required")
 	}
 	if !seen[c.Model] {
 		return fmt.Errorf("config: model %q is not in the pinned model set", c.Model)
+	}
+	if err := c.validateRouting(seen); err != nil {
+		return err
 	}
 	switch c.Compaction.Mode {
 	case ModeAuto, ModeManual:
@@ -576,6 +751,137 @@ func (c *Config) validate() error {
 		}
 	}
 	return c.validateMCP()
+}
+
+// validateProviders checks the declared provider set (§2.1, §2.4).
+func (c *Config) validateProviders() error {
+	seen := make(map[string]bool, len(c.Providers))
+	for i, p := range c.Providers {
+		name := strings.TrimSpace(p.Name)
+		where := fmt.Sprintf("config: providers[%d]", i)
+		if name == "" {
+			return fmt.Errorf("%s: name is required", where)
+		}
+		where = fmt.Sprintf("config: providers[%d] (%s)", i, name)
+		if seen[name] {
+			return fmt.Errorf("config: providers: duplicate provider name %q", name)
+		}
+		seen[name] = true
+		if strings.TrimSpace(p.BaseURL) == "" {
+			return fmt.Errorf("%s: base_url is required", where)
+		}
+		if err := ValidateProviderBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		switch p.Billing {
+		case BillingPeakHalved, BillingFlat:
+		default:
+			return fmt.Errorf("%s: billing %q: want %q or %q", where, p.Billing, BillingPeakHalved, BillingFlat)
+		}
+	}
+	return nil
+}
+
+// ValidateProviderBaseURL enforces the endpoint scheme rule (§2.4): https is
+// required, and http is allowed only for a loopback or private address
+// literal. The check is textual; a hostname must use https.
+func ValidateProviderBaseURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("base_url %q is not an absolute URL", raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		ip, err := netip.ParseAddr(u.Hostname())
+		if err == nil && (ip.IsLoopback() || ip.IsPrivate()) {
+			return nil
+		}
+		return fmt.Errorf("base_url %q: http is accepted only for a loopback or private address literal; use https", raw)
+	default:
+		return fmt.Errorf("base_url %q: want an https URL", raw)
+	}
+}
+
+// validRouteRoles are the roles routing may name (§4.1, §4.3): summarizer
+// plus each built-in preset.
+func validRouteRoles() []string {
+	roles := []string{"summarizer"}
+	return append(roles, subagent.Names()...)
+}
+
+// validateRouting checks the routing map (§4.1, §4.3): keys are summarizer or
+// a built-in preset, values are configured model IDs.
+func (c *Config) validateRouting(models map[string]bool) error {
+	if len(c.Routing) == 0 {
+		return nil
+	}
+	valid := make(map[string]bool)
+	roles := validRouteRoles()
+	for _, r := range roles {
+		valid[r] = true
+	}
+	keys := make([]string, 0, len(c.Routing))
+	for role := range c.Routing {
+		keys = append(keys, role)
+	}
+	sort.Strings(keys)
+	for _, role := range keys {
+		modelID := c.Routing[role]
+		if !valid[role] {
+			return fmt.Errorf("config: routing: unknown role %q; valid roles: %s", role, strings.Join(roles, ", "))
+		}
+		if !models[modelID] {
+			return fmt.Errorf("config: routing.%s: model %q is not in the pinned model set", role, modelID)
+		}
+	}
+	return nil
+}
+
+// ProviderByName returns the declared provider with the given name.
+func (c *Config) ProviderByName(name string) (Provider, bool) {
+	for _, p := range c.Providers {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return Provider{}, false
+}
+
+// ProviderFor returns the provider a model belongs to.
+func (c *Config) ProviderFor(m Model) (Provider, bool) {
+	return c.ProviderByName(m.EffectiveProvider())
+}
+
+// RouteModel resolves a role to a model ID (§4.1): an explicit route, else the
+// root model. The root itself has no routing key.
+func (c *Config) RouteModel(role string) string {
+	if modelID, ok := c.Routing[role]; ok && modelID != "" {
+		return modelID
+	}
+	return c.Model
+}
+
+// ReachableModels is the set of model IDs a run can reach: the root model and
+// every model routing names (§3.4).
+func (c *Config) ReachableModels() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	add(c.Model)
+	for _, role := range validRouteRoles() {
+		if id, ok := c.Routing[role]; ok {
+			add(id)
+		}
+	}
+	return out
 }
 
 // validateMCP rejects an MCP block the harness cannot launch. A server with no
@@ -742,13 +1048,57 @@ func validateDestination(entry string) error {
 	return fmt.Errorf("destination %q is not an IP or CIDR", entry)
 }
 
-// ModelInfo returns the pinned model set in the model layer's shape (§3.2).
+// ModelInfo returns the pinned model set in the model layer's shape (§3.2),
+// each carrying its provider's declared billing clock and wire identity.
 func (c *Config) ModelInfo() []model.Info {
 	infos := make([]model.Info, 0, len(c.Models))
 	for _, m := range c.Models {
-		infos = append(infos, m.Info())
+		p, ok := c.ProviderFor(m)
+		if !ok {
+			p = deepseekProvider()
+		}
+		infos = append(infos, m.info(p))
 	}
 	return infos
+}
+
+// ModelsForProvider returns the models declared on a provider, in order.
+func (c *Config) ModelsForProvider(name string) []Model {
+	var out []Model
+	for _, m := range c.Models {
+		if m.EffectiveProvider() == name {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ModelInfoByID returns the model layer's descriptor for a configured model,
+// including its provider's billing clock.
+func (c *Config) ModelInfoByID(id string) (model.Info, bool) {
+	m, ok := c.ModelByID(id)
+	if !ok {
+		return model.Info{}, false
+	}
+	p, ok := c.ProviderFor(m)
+	if !ok {
+		p = deepseekProvider()
+	}
+	return m.info(p), true
+}
+
+// ModelInfoForProvider returns the models declared on a provider in the model
+// layer's shape, carrying that provider's facts.
+func (c *Config) ModelInfoForProvider(name string) []model.Info {
+	p, ok := c.ProviderByName(name)
+	if !ok {
+		return nil
+	}
+	var out []model.Info
+	for _, m := range c.ModelsForProvider(name) {
+		out = append(out, m.info(p))
+	}
+	return out
 }
 
 // ModelByID returns the configured model with the given ID.
