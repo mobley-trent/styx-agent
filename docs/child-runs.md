@@ -84,9 +84,9 @@ never reuses one, at no extra I/O: the replay is happening anyway.
   on (`▾ recon-2`), and would show two ids for one notion of "the second recon run".
 - **A duplicate can still exist** in a hand-edited log or one written before this fix. Then `--run`
   refuses it rather than guessing: exit `1`, listing every match with its turn position and pointing
-  at the parent view, where both print in order (§8). That is the same posture `styx report` takes
-  toward several engagement files — an address that cannot be resolved to one thing is an error, not
-  a choice.
+  at the session view (`styx view <arg>`), where both print in order (§8). That is the same posture
+  `styx report` takes toward several engagement files — an address that cannot be resolved to one
+  thing is an error, not a choice.
 
 ### 2.4 What is deliberately not persisted
 
@@ -120,10 +120,10 @@ call's task.
 
 An operator reaches a session's runs from the two places sessions are already reached:
 
-- **`/resume`'s picker** gains a run count in each entry's detail line (`· 3 runs`). `sessions.List`
-  already replays every session to build its summary, so the count costs a fold over events already
-  in memory — a second replay pass would be the only thing that made this expensive, and it is not
-  needed.
+- **`/resume`'s picker** gains a run count in each entry's detail line (`· 0 runs`, `· 1 run`,
+  `· 3 runs`), folded from `sessions.Summary.RunCount`. `sessions.List` already replays every session
+  to build its summary, so the count costs a fold over events already in memory — a second replay
+  pass would be the only thing that made this expensive, and it is not needed.
 - **`styx view <session> --runs`** prints the run index: one row per run in start order (the order
   the live region opened its blocks), with run id, role, status, turns, refused count, and the
   brief's first line.
@@ -185,9 +185,10 @@ section's heading and content:
   deactivated`), so a run that stopped because the authorization changed is never mistaken for one
   that stopped because it finished ([`docs/specialist-subagents.md`](specialist-subagents.md) §6.3).
 - **`incomplete`** — `## Incomplete`, naming what is missing: *no report, error, or cancellation
-  after the start at 2026-11-14T09:04:11Z; the record ends here*. A crashed process, a killed
-  terminal, or a session still running in another window all land here, and the view says which
-  facts it does not have rather than implying the run is still going.
+  after the start at 2026-11-14T09:04:11Z; the record ends here*. Its header prints `started` only;
+  there is no `closed` time. A crashed process, a killed terminal, or a session still running in
+  another window all land here, and the view says which facts it does not have rather than implying
+  the run is still going.
 
 A `cancelled` and a `failed` run are different statuses, not one "did not finish": the first means
 the authorization changed under it, the second means the run itself broke.
@@ -275,17 +276,23 @@ transcript and a replayed one cannot drift. Child runs do not get a second rende
 
 ## 8. Failure and edge cases
 
-- **Unknown session** — unchanged: exit `1`, listing the ids that do exist.
-- **Unknown run id** — exit `1`, listing the session's run ids.
-- **Ambiguous run id** — exit `1`, listing every match with its turn position and naming the parent
-  view as where both print (§2.3).
+- **Unknown session** — unchanged: exit `1`, listing the ids that do exist. Session resolution runs
+  before child-run selection, so `--runs` and `--run` share this error.
+- **Unknown run id** — exit `1`, listing the session's run ids; a session with no runs says
+  `no child runs`. The error names the id and the session (`no run "nope" in session <id>; known
+  runs: coder-1, recon-1`).
+- **Ambiguous run id** — exit `1`, listing every match with its turn position (`matches at turn 3,
+  turn 7`) and naming the session view (`styx view <arg>`) as where both print (§2.3).
 - **`--runs` on a session with none** — prints `no child runs`, exit `0`. A session that dispatched no
   run is a fact, not a failure.
-- **`--runs` and `--run` together** — usage error, exit `2`.
+- **`--runs` and `--run` together** — usage error, exit `2`. So is `--run` without a run id or an
+  empty `--run=`, and `--runs` with an inline value (`--runs=x`).
 - **`--run` against a file path** — works: `.jsonl`/separator resolution happens first, exactly as the
   viewer contract already defines it, and the run selection applies after resolution.
-- **A damaged line inside the slice** — the existing viewer behaviour: `! unreadable record at line N:
-  <reason>`, and reading continues.
+- **A damaged line in the file** — the existing viewer behaviour: `! unreadable record at line N:
+  <reason>`, and reading continues. A damaged line carries no `run_id`, so the child view names
+  every unreadable record in the file at its line number rather than attributing it to one run; the
+  `--runs` index ignores damaged lines.
 - **A start with no inner events** — brief plus `## Incomplete`. A run that died before its first turn
   is still a run that existed.
 - **A closing event with no start** (a damaged or hand-edited log) — not addressable, so it never

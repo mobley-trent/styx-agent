@@ -111,6 +111,25 @@ func (p *Plain) DiffLine(op diff.Op, text string) string { return string(op) + t
 // Visible returns the text unchanged: a plain string carries no styling.
 func (p *Plain) Visible(s string) string { return s }
 
+// RunLines renders one child run's inner events through the session writer as
+// top-level transcript lines (docs/child-runs.md §7): a run view is this writer
+// with a run header and footer, never a second renderer.
+func RunLines(style Style, width int, events []sessions.Event) []string {
+	w := New(style)
+	w.Width = width
+	var lines []string
+	for _, ev := range events {
+		// The slice is already the run's; clearing attribution renders its
+		// events as the main stream's lines rather than folding a block.
+		ev.Subagent = ""
+		ev.RunID = ""
+		w.Apply(ev)
+		lines = append(lines, w.Commit()...)
+	}
+	w.CommitPartial()
+	return append(lines, w.Commit()...)
+}
+
 // Block is one subagent run as the transcript renders it (§9.5): a header with
 // the role and run state, the run's transcript under the safety cap, and its
 // report or failure. It is a view over the persisted subagent events — it holds
@@ -227,13 +246,16 @@ type Writer struct {
 	pending   []string
 	partial   string
 	reasoning string
-	blocks    map[string]*Block
-	order     []string
+	// blocks stacks the live runs for each key, so two runs that share a
+	// duplicated run id both keep a block and both print (docs/child-runs.md
+	// §2.3, §8). The most recent open run owns the key's inner events.
+	blocks map[string][]*Block
+	order  []*Block
 }
 
 // New builds a writer with the given style and no live state.
 func New(style Style) *Writer {
-	return &Writer{Style: style, blocks: map[string]*Block{}}
+	return &Writer{Style: style, blocks: map[string][]*Block{}}
 }
 
 // Apply renders one session event onto the stream. Deltas accumulate into the
@@ -382,12 +404,16 @@ func (w *Writer) applySubagent(ev sessions.Event) {
 	if ev.Detail == "start" {
 		b := &Block{RunID: key, Role: ev.Subagent, Running: true}
 		b.Preview = firstLineText(ev.Text)
-		w.blocks[key] = b
-		w.order = append(w.order, key)
+		w.blocks[key] = append(w.blocks[key], b)
+		w.order = append(w.order, b)
 		return
 	}
-	b := w.blocks[key]
+	b := w.popBlock(key)
 	if b == nil {
+		// A closing bracket with no start is not addressable and never
+		// appears in the index, but the parent view still names it rather
+		// than silently swallowing the line (docs/child-runs.md §8).
+		w.appendOrphanClose(ev, key)
 		return
 	}
 	b.Running = false
@@ -409,7 +435,29 @@ func (w *Writer) applySubagent(ev sessions.Event) {
 	// immutable and Tab has nothing left to touch (ADR-0001, spec "scrollback
 	// is the pager").
 	w.Append(strings.Join(b.Committed(w.Style), "\n"))
-	w.Retire(key)
+}
+
+// appendOrphanClose prints a closing bracket whose start is missing as an
+// attributed line with a one-line note, in file position (docs/child-runs.md
+// §8).
+func (w *Writer) appendOrphanClose(ev sessions.Event, key string) {
+	role := ev.Subagent
+	if role == "" {
+		role = key
+	}
+	status := "reported"
+	switch {
+	case ev.Detail == detailCancel:
+		status = "cancelled"
+	case ev.Failure != "":
+		status = "failed"
+	}
+	line := "subagent " + role
+	if key != "" && key != role {
+		line += " · run " + key
+	}
+	line += " · " + status + " (start missing)"
+	w.Append(w.Style.Card(line))
 }
 
 // applySubagentEvent folds one of a run's inner events into its block.
@@ -420,7 +468,7 @@ func (w *Writer) applySubagentEvent(ev sessions.Event) {
 		// run carries both its text and its reasoning.
 		return
 	}
-	b := w.blocks[runKey(ev)]
+	b := w.latestBlock(runKey(ev))
 	if b == nil {
 		return
 	}
@@ -459,30 +507,50 @@ func (w *Writer) applySubagentEvent(ev sessions.Event) {
 	}
 }
 
-// Block returns the block for a run key, nil when no run opened it.
-func (w *Writer) Block(key string) *Block { return w.blocks[key] }
+// Block returns the most recent open block for a run key, nil when no run
+// opened it.
+func (w *Writer) Block(key string) *Block { return w.latestBlock(key) }
 
 // Blocks returns the still-live blocks in start order, so the live region
 // renders them deterministically.
 func (w *Writer) Blocks() []*Block {
 	out := make([]*Block, 0, len(w.order))
-	for _, key := range w.order {
-		if b := w.blocks[key]; b != nil {
-			out = append(out, b)
-		}
-	}
-	return out
+	return append(out, w.order...)
 }
 
-// Retire removes a finished block from the live region.
-func (w *Writer) Retire(key string) {
-	delete(w.blocks, key)
-	for i, k := range w.order {
-		if k == key {
+// Retire removes the most recent open block for a run key from the live region.
+func (w *Writer) Retire(key string) { w.popBlock(key) }
+
+// latestBlock returns the most recent open block for a key without removing it.
+func (w *Writer) latestBlock(key string) *Block {
+	list := w.blocks[key]
+	if len(list) == 0 {
+		return nil
+	}
+	return list[len(list)-1]
+}
+
+// popBlock removes and returns the most recent open block for a key, and drops
+// it from the start-order list.
+func (w *Writer) popBlock(key string) *Block {
+	list := w.blocks[key]
+	if len(list) == 0 {
+		return nil
+	}
+	b := list[len(list)-1]
+	list = list[:len(list)-1]
+	if len(list) == 0 {
+		delete(w.blocks, key)
+	} else {
+		w.blocks[key] = list
+	}
+	for i, got := range w.order {
+		if got == b {
 			w.order = append(w.order[:i], w.order[i+1:]...)
-			return
+			break
 		}
 	}
+	return b
 }
 
 // Partial is the in-flight answer text, as the live region streams it.
@@ -497,7 +565,7 @@ func (w *Writer) Reasoning() string { return w.reasoning }
 func (w *Writer) Reset() {
 	w.partial = ""
 	w.reasoning = ""
-	w.blocks = map[string]*Block{}
+	w.blocks = map[string][]*Block{}
 	w.order = nil
 }
 

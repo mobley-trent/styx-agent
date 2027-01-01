@@ -220,6 +220,7 @@ func resumeOptions(h *Harness) []tui.Option {
 	opts := make([]tui.Option, 0, len(list))
 	for _, s := range list {
 		detail := s.Updated.Local().Format("2006-01-02 15:04")
+		detail += fmt.Sprintf(" · %d %s", s.RunCount, plural(s.RunCount, "run", "runs"))
 		if preview := firstLine(s.FirstPrompt()); preview != "" {
 			detail += " · " + preview
 		}
