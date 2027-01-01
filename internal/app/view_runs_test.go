@@ -211,11 +211,12 @@ func TestViewChildRunResolutionErrors(t *testing.T) {
 
 func TestViewChildRunNamesDamagedLines(t *testing.T) {
 	dir, _, path := viewChildSession(t)
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // the path is the test's own temporary session log.
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := strings.Replace(string(data), "\n", "\n{not json\n", 1)
+	//nolint:gosec // the test writes back to its own temporary session log.
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

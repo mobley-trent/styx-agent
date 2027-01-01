@@ -118,7 +118,7 @@ func TestInterleavedRunsPrintWholeAtClose(t *testing.T) {
 	r2Block := strings.Index(committed, "subagent recon · run r2")
 	r1Block := strings.Index(committed, "subagent coder · run r1")
 	r1Late := strings.Index(committed, "r1-late")
-	if !(r2Block >= 0 && r2Block < r1Block && r1Block < r1Late) {
+	if r2Block < 0 || r2Block >= r1Block || r1Block >= r1Late {
 		t.Errorf("blocks are not printed whole at their closes:\n%s", committed)
 	}
 }

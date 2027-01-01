@@ -343,9 +343,9 @@ func runIndexLines(runs []sessions.Run) []string {
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "run\trole\tstatus\tturns\trefused\tbrief")
+	_, _ = fmt.Fprintln(tw, "run\trole\tstatus\tturns\trefused\tbrief")
 	for _, r := range runs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%s\n",
 			r.RunID, r.Role, r.Status, r.Turns, len(r.Refusals), firstNonEmptyLine(r.Brief))
 	}
 	_ = tw.Flush()
