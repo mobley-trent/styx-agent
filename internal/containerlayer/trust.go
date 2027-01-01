@@ -152,5 +152,8 @@ func (s *Session) record(ev ProxyEvent) error {
 	if ev.Time.IsZero() {
 		ev.Time = time.Now()
 	}
+	if ev.Isolation == "" {
+		ev.Isolation = s.isolation
+	}
 	return s.auditor.RecordProxyEvent(ev)
 }

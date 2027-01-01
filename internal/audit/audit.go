@@ -65,6 +65,11 @@ const (
 // refreshed, or was revoked — never a verdict and never a value.
 const KindAuth = "auth"
 
+// KindProxy is the entry kind of an interception proxy decision (§4.3, §9):
+// lifecycle, CA custody, or a scope denial — a decision that is not a tool
+// verdict and never traffic.
+const KindProxy = "proxy"
+
 // AuthAction is what an authorization record reports.
 type AuthAction string
 
@@ -95,14 +100,23 @@ type AuthEntry struct {
 
 // Record is one audit line: one decision, as the forensic record of what the
 // agent attempted (§7.5). An authorization entry is its own kind (§7.5): Kind
-// is KindAuth and Auth carries its metadata, with no verdict.
+// is KindAuth, Event is empty, and Auth carries its metadata, with no verdict.
+// A proxy decision is likewise its own kind: Kind is KindProxy, Event names the
+// decision, and the decision's content (listener, host, reason, detail) is
+// carried without a verdict.
 type Record struct {
 	// Timestamp is when the decision was recorded. A zero value is stamped by
 	// the writer's clock.
 	Timestamp time.Time `json:"timestamp"`
 	// Kind names a non-verdict entry class. Empty for an ordinary tool
-	// decision; KindAuth for a remote MCP authorization event.
+	// decision; KindAuth for an authorization event; KindProxy for a proxy
+	// decision. Readers skip kinds they do not know (the same-major contract,
+	// §10.6).
 	Kind string `json:"kind,omitempty"`
+	// Event names the decision within a non-verdict kind. For KindProxy it is
+	// proxy-start, proxy-restart, proxy-stop, ca-create, ca-install, or
+	// scope-denial.
+	Event string `json:"event,omitempty"`
 	// Mode is the harness mode in force when the call was decided.
 	Mode Mode `json:"mode"`
 	// Tool is the invoked tool's name.
@@ -114,6 +128,14 @@ type Record struct {
 	Verdict Verdict `json:"verdict,omitempty"`
 	// Auth is the metadata of a KindAuth entry, nil for a tool decision.
 	Auth *AuthEntry `json:"auth,omitempty"`
+	// Listener is the proxy's listen address for a lifecycle decision, or the
+	// container anchor path for a ca-install decision.
+	Listener string `json:"listener,omitempty"`
+	// Host is the destination a scope-denial decision refused.
+	Host string `json:"host,omitempty"`
+	// Detail is the diagnostic of a proxy decision: the certificate path for
+	// CA creation/installation, or the failure detail.
+	Detail string `json:"detail,omitempty"`
 	// Reason is why, in the policy engine's audit-facing vocabulary
 	// (in-scope, out-of-scope, roe, rule-match, default-table).
 	Reason string `json:"reason,omitempty"`
@@ -257,8 +279,9 @@ func (w *Writer) Append(rec Record) error {
 		rec.Timestamp = w.clock()
 	}
 	// An ordinary tool decision carries a params object even when the tool
-	// takes none; an authorization entry is not a tool call and omits it.
-	if rec.Params == nil && rec.Kind != KindAuth {
+	// takes none; a non-verdict entry (auth, proxy) is not a tool call and
+	// omits it.
+	if rec.Params == nil && rec.Kind == "" {
 		rec.Params = map[string]any{}
 	}
 

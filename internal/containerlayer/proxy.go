@@ -38,6 +38,7 @@ type EgressProxy struct {
 	dial      func(ctx context.Context, network, address string) (net.Conn, error)
 	intercept *interceptor
 	auditor   Auditor
+	isolation Isolation
 
 	mu          sync.Mutex
 	listener    net.Listener
@@ -46,6 +47,7 @@ type EgressProxy struct {
 	listenAddr  string
 	transport   *http.Transport
 	announcedCA bool
+	started     bool
 }
 
 // EgressProxyOptions configures one proxy. Check is required; the resolver and
@@ -65,6 +67,9 @@ type EgressProxyOptions struct {
 	// Auditor records the proxy's decisions — lifecycle and scope denials,
 	// never traffic (§9). Nil records nothing.
 	Auditor Auditor
+	// Isolation is the session's enforcement level, stamped on every event
+	// the proxy records (§9).
+	Isolation Isolation
 }
 
 // NewEgressProxy builds a proxy. It does not listen until Start.
@@ -73,10 +78,11 @@ func NewEgressProxy(opts EgressProxyOptions) (*EgressProxy, error) {
 		return nil, errors.New("containerlayer: egress proxy needs a scope check")
 	}
 	p := &EgressProxy{
-		check:   opts.Check,
-		resolve: opts.Resolve,
-		dial:    opts.Dial,
-		auditor: opts.Auditor,
+		check:     opts.Check,
+		resolve:   opts.Resolve,
+		dial:      opts.Dial,
+		auditor:   opts.Auditor,
+		isolation: opts.Isolation,
 	}
 	if p.resolve == nil {
 		p.resolve = defaultResolve
@@ -125,29 +131,51 @@ func defaultResolve(ctx context.Context, host string) ([]netip.Addr, error) {
 // lifecycle decision (§9). It is idempotent.
 func (p *EgressProxy) Start() error { return p.start(EventProxyStart) }
 
-// start opens the listener and records the lifecycle event. It runs outside
-// the lock when it audits, so a slow audit sink cannot serialize the proxy.
+// start opens the listener, records the lifecycle event, and serves. It runs
+// outside the lock when it audits, so a slow audit sink cannot serialize the
+// proxy.
 func (p *EgressProxy) start(kind ProxyEventKind) error {
+	if err := p.prepare(); err != nil {
+		return err
+	}
+	return p.serve(kind)
+}
+
+// prepare opens the listener and builds the server without recording or
+// serving. A session prepares the listener before deciding its enforcement
+// level, then serves it under the level it established (§5.2, §9). It is
+// idempotent.
+func (p *EgressProxy) prepare() error {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.listener != nil {
-		p.mu.Unlock()
 		return nil
 	}
 	ln, err := net.Listen("tcp", p.listenAddress())
 	if err != nil {
-		p.mu.Unlock()
 		return fmt.Errorf("containerlayer: start egress proxy: %w", err)
 	}
 	p.listener = ln
 	p.url = "http://" + ln.Addr().String()
-	server := &http.Server{Handler: p, ReadHeaderTimeout: defaultProxyTimeout}
-	p.server = server
+	p.server = &http.Server{Handler: p, ReadHeaderTimeout: defaultProxyTimeout}
+	return nil
+}
+
+// serve records the startup decisions and begins serving a prepared listener.
+// Lifecycle is a decision, so it is recorded before the listener serves: a
+// proxy that runs unrecorded is exactly what the audit exists to stop. A
+// failed write leaves no listener.
+func (p *EgressProxy) serve(kind ProxyEventKind) error {
+	p.mu.Lock()
+	ln, server := p.listener, p.server
+	if ln == nil || server == nil {
+		p.mu.Unlock()
+		return nil
+	}
 	addr := ln.Addr().String()
 	announceCA := p.intercept != nil && p.intercept.ca.Created() && !p.announcedCA
 	p.mu.Unlock()
 
-	// Lifecycle is a decision, so it is recorded before the listener serves:
-	// a proxy that runs unrecorded is exactly what the audit exists to stop.
 	var events []ProxyEvent
 	if announceCA {
 		events = append(events, ProxyEvent{Kind: EventCACreated, Listener: addr, Detail: p.intercept.ca.CertPath()})
@@ -162,11 +190,14 @@ func (p *EgressProxy) start(kind ProxyEventKind) error {
 			return err
 		}
 	}
+	p.mu.Lock()
 	if announceCA {
-		p.mu.Lock()
 		p.announcedCA = true
-		p.mu.Unlock()
 	}
+	if p.listener == ln {
+		p.started = true
+	}
+	p.mu.Unlock()
 
 	go func() {
 		// Serve returns when Close is called; the error is not actionable
@@ -228,10 +259,10 @@ func (p *EgressProxy) Restart() error {
 	if ln != nil {
 		addr = ln.Addr().String()
 	}
-	p.server, p.listener, p.url = nil, nil, ""
+	p.server, p.listener, p.url, p.started = nil, nil, "", false
 	p.mu.Unlock()
 
-	started := server != nil
+	started := server != nil && ln != nil
 	if started {
 		if ln != nil {
 			_ = ln.Close()
@@ -257,14 +288,18 @@ func (p *EgressProxy) Restart() error {
 // Close stops the proxy and records the lifecycle decision. It is idempotent.
 func (p *EgressProxy) Close() error {
 	p.mu.Lock()
-	server, ln := p.server, p.listener
-	p.server, p.listener = nil, nil
+	server, ln, started := p.server, p.listener, p.started
+	p.server, p.listener, p.url, p.started = nil, nil, "", false
 	p.mu.Unlock()
-	if server == nil {
+	if server == nil && ln == nil {
 		return nil
 	}
 	if ln != nil {
 		_ = ln.Close()
+	}
+	// A prepared but never-served listener had no lifecycle decision to stop.
+	if !started {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultProxyTimeout)
 	defer cancel()
@@ -424,10 +459,17 @@ func (p *EgressProxy) allowed(addr netip.Addr) bool {
 }
 
 // refuse writes a proxy failure. A scope refusal is also a decision, so it is
-// audited here: a denial nobody can find later is not a record (§9).
+// audited here: a denial nobody can find later is not a record (§9). A denial
+// whose record cannot be written still answers 403 and names the audit failure
+// in its body.
 func (p *EgressProxy) refuse(w http.ResponseWriter, host string, err error) {
 	if errors.Is(err, ErrNotAllowed) {
-		_ = p.recordEvent(ProxyEvent{Kind: EventScopeDenial, Host: host, Reason: "out-of-scope", Detail: err.Error()})
+		body := proxyDenial{Error: "out-of-scope", Reason: "out-of-scope", Host: host, Detail: err.Error()}
+		if auditErr := p.recordEvent(ProxyEvent{Kind: EventScopeDenial, Host: host, Reason: "out-of-scope", Detail: err.Error()}); auditErr != nil {
+			body.Audit = auditErr.Error()
+		}
+		writeJSON(w, http.StatusForbidden, body)
+		return
 	}
 	writeProxyError(w, err)
 }

@@ -202,11 +202,17 @@ func StartSession(ctx context.Context, opts SessionOptions) (*Session, error) {
 	}
 	s.networkID = networkID
 
-	// The proxy listens on the gateway the container dials. It starts before
-	// the rules because while capture is on the rules are about its listener.
-	if err := s.startProxy(opts, gateway); err != nil {
+	// The proxy listens on the gateway the container dials. Its listener opens
+	// before the rules because while capture is on the rules are about it, but
+	// its start is announced only once the enforcement level is settled (§9).
+	proxy, err := s.newProxy(opts, gateway, IsolationContainer)
+	if err != nil {
 		return nil, s.fail(err)
 	}
+	if err := proxy.prepare(); err != nil {
+		return nil, s.fail(err)
+	}
+	s.proxy = proxy
 
 	applySpec := spec
 	if opts.Interception != nil {
@@ -228,6 +234,9 @@ func StartSession(ctx context.Context, opts SessionOptions) (*Session, error) {
 	}
 	s.firewall = fw
 	s.isolation = IsolationContainer
+	if err := s.proxy.serve(EventProxyStart); err != nil {
+		return nil, s.fail(err)
+	}
 	s.startDNS(opts, gateway)
 
 	if err := s.startContainer(ctx, opts, image, workspace); err != nil {
@@ -261,10 +270,10 @@ func (s *Session) startDegraded(ctx context.Context, opts SessionOptions, image,
 		_ = s.proxy.Close()
 		s.proxy = nil
 	}
-	if err := s.startProxy(opts, gateway); err != nil {
+	s.isolation = IsolationDegraded
+	if err := s.startProxy(opts, gateway, IsolationDegraded); err != nil {
 		return nil, s.fail(fmt.Errorf("containerlayer: degraded isolation unavailable: %w", err))
 	}
-	s.isolation = IsolationDegraded
 	s.startDNS(opts, gateway)
 
 	// Inside the internal network the gateway is the container's route to the
@@ -303,24 +312,8 @@ func (s *Session) openCapture(opts SessionOptions) error {
 // interception proxy when interception is configured, a plain tunnel
 // otherwise. Either way the session owns its lifetime — no listener outlives
 // it (§7).
-func (s *Session) startProxy(opts SessionOptions, gateway string) error {
-	proxyOpts := EgressProxyOptions{
-		Addr:    proxyListenAddr(opts.ProxyAddr, gateway),
-		Check:   prefixChecker(s.spec.Allowed),
-		Auditor: s.auditor,
-	}
-	if opts.Interception != nil {
-		if s.capture == nil {
-			return errInterceptionWithoutCapture
-		}
-		proxyOpts.Intercept = &InterceptOptions{
-			CA:          opts.Interception.CA,
-			Capture:     s.capture,
-			UpstreamTLS: opts.Interception.UpstreamTLS,
-			Now:         opts.Interception.Now,
-		}
-	}
-	proxy, err := NewEgressProxy(proxyOpts)
+func (s *Session) startProxy(opts SessionOptions, gateway string, isolation Isolation) error {
+	proxy, err := s.newProxy(opts, gateway, isolation)
 	if err != nil {
 		return err
 	}
@@ -329,6 +322,29 @@ func (s *Session) startProxy(opts SessionOptions, gateway string) error {
 	}
 	s.proxy = proxy
 	return nil
+}
+
+// newProxy builds a proxy stamped with the session's enforcement level, so
+// every proxy decision carries the level it executed under (§9).
+func (s *Session) newProxy(opts SessionOptions, gateway string, isolation Isolation) (*EgressProxy, error) {
+	proxyOpts := EgressProxyOptions{
+		Addr:      proxyListenAddr(opts.ProxyAddr, gateway),
+		Check:     prefixChecker(s.spec.Allowed),
+		Auditor:   s.auditor,
+		Isolation: isolation,
+	}
+	if opts.Interception != nil {
+		if s.capture == nil {
+			return nil, errInterceptionWithoutCapture
+		}
+		proxyOpts.Intercept = &InterceptOptions{
+			CA:          opts.Interception.CA,
+			Capture:     s.capture,
+			UpstreamTLS: opts.Interception.UpstreamTLS,
+			Now:         opts.Interception.Now,
+		}
+	}
+	return NewEgressProxy(proxyOpts)
 }
 
 // discoverToolset reads the image's own declaration of what it carries: one

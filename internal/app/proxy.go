@@ -15,45 +15,23 @@ import (
 // proxyAuditor implements containerlayer.Auditor over the session audit trail.
 type proxyAuditor struct{ h *Harness }
 
-// RecordProxyEvent implements containerlayer.Auditor.
+// RecordProxyEvent implements containerlayer.Auditor. It writes one non-verdict
+// entry: kind proxy, the event, mode and isolation, and the decision's content
+// only. Nothing was allowed or denied by a lifecycle or CA event, so no verdict
+// is invented for it (§7.5, §9).
 func (a proxyAuditor) RecordProxyEvent(ev containerlayer.ProxyEvent) error {
 	if a.h.audit == nil {
 		return nil
 	}
-	verdict := audit.VerdictAllow
-	reason := string(ev.Kind)
-	if ev.Kind == containerlayer.EventScopeDenial {
-		// A denial is a refusal, and the closed-set reason is the one the
-		// capture and the 403 carry (§4.3).
-		verdict = audit.VerdictDeny
-		reason = "out-of-scope"
-	}
-	if ev.Reason == "failed" {
-		verdict = audit.VerdictDeny
-		reason = string(ev.Kind) + "-failed"
-	}
-
-	params := map[string]any{"event": string(ev.Kind)}
-	for key, value := range map[string]string{
-		"listener": ev.Listener,
-		"host":     ev.Host,
-		"reason":   ev.Reason,
-		"detail":   ev.Detail,
-	} {
-		if value != "" {
-			params[key] = value
-		}
-	}
-	// No isolation level here on purpose: start events are recorded while the
-	// session is still coming up, so a level read would both be premature and
-	// deadlock against the manager's start lock. The level is surfaced where it
-	// exists — the session banner, the status bar, and the tool-call records.
 	return a.h.audit.Append(audit.Record{
-		Mode:    a.mode(),
-		Tool:    "proxy",
-		Params:  params,
-		Verdict: verdict,
-		Reason:  reason,
+		Kind:      audit.KindProxy,
+		Event:     string(ev.Kind),
+		Mode:      a.mode(),
+		Isolation: audit.Isolation(ev.Isolation),
+		Listener:  ev.Listener,
+		Host:      ev.Host,
+		Reason:    ev.Reason,
+		Detail:    ev.Detail,
 	})
 }
 

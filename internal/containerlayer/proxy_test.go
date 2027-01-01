@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -150,4 +152,57 @@ func proxyClient(t *testing.T, proxyURL string) *http.Client {
 		t.Fatal(err)
 	}
 	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}}
+}
+
+// selectiveAuditor fails only the named event kind, so a proxy can start and
+// then fail its denial audit.
+type selectiveAuditor struct {
+	failKind ProxyEventKind
+	mu       sync.Mutex
+	events   []ProxyEvent
+}
+
+func (s *selectiveAuditor) RecordProxyEvent(ev ProxyEvent) error {
+	if ev.Kind == s.failKind {
+		return errors.New("audit sink down")
+	}
+	s.mu.Lock()
+	s.events = append(s.events, ev)
+	s.mu.Unlock()
+	return nil
+}
+
+// TestSafeModeDenialStillAnswers403WhenAuditFails pins fail closed on the
+// denial path: the request is still refused with 403, and the body names the
+// audit failure.
+func TestSafeModeDenialStillAnswers403WhenAuditFails(t *testing.T) {
+	auditor := &selectiveAuditor{failKind: EventScopeDenial}
+	proxy, err := NewEgressProxy(EgressProxyOptions{
+		Addr:      "127.0.0.1:0",
+		Check:     allowChecker("127.0.0.1"),
+		Auditor:   auditor,
+		Isolation: IsolationContainer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxy.Start(); err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	defer func() { _ = proxy.Close() }()
+
+	resp, err := proxyClient(t, proxy.URL()).Get("http://10.0.0.1:80/secret?token=leak")
+	if err != nil {
+		t.Fatalf("Get() = %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	for _, want := range []string{"out-of-scope", "audit sink down"} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("denial body = %s, want it to name %q", body, want)
+		}
+	}
 }

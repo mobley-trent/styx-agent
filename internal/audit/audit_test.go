@@ -333,3 +333,40 @@ func TestAppendIsConcurrencySafe(t *testing.T) {
 		}
 	}
 }
+
+// TestProxyEntryIsItsOwnNonVerdictKind pins the proxy decision shape: kind
+// proxy, an event, mode and isolation, and the decision's content only — no
+// verdict, no tool call, no params.
+func TestProxyEntryIsItsOwnNonVerdictKind(t *testing.T) {
+	var sink bytes.Buffer
+	w := NewWriter(&sink, WithClock(fixedClock(t)))
+	if err := w.Append(Record{
+		Kind:      KindProxy,
+		Event:     "scope-denial",
+		Mode:      ModeEngagement,
+		Isolation: IsolationContainer,
+		Host:      "192.0.2.99",
+		Reason:    "out-of-scope",
+	}); err != nil {
+		t.Fatalf("Append() = %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(sink.Bytes()), &raw); err != nil {
+		t.Fatalf("decode line: %v", err)
+	}
+	if raw["kind"] != KindProxy || raw["event"] != "scope-denial" {
+		t.Errorf("kind/event = %v/%v, want %q/scope-denial", raw["kind"], raw["event"], KindProxy)
+	}
+	if _, hasVerdict := raw["verdict"]; hasVerdict {
+		t.Errorf("proxy entry carries verdict: %v", raw)
+	}
+	if _, hasParams := raw["params"]; hasParams {
+		t.Errorf("proxy entry carries params: %v", raw)
+	}
+	if raw["mode"] != string(ModeEngagement) || raw["isolation"] != string(IsolationContainer) {
+		t.Errorf("mode/isolation = %v/%v, want engagement/container", raw["mode"], raw["isolation"])
+	}
+	if raw["host"] != "192.0.2.99" || raw["reason"] != "out-of-scope" {
+		t.Errorf("host/reason = %v/%v, want 192.0.2.99/out-of-scope", raw["host"], raw["reason"])
+	}
+}

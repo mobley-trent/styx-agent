@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -288,4 +289,82 @@ func hasBind(binds []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// TestProxyRecordsCarryTheSessionsIsolation pins §9's isolation requirement
+// for a degraded session: every proxy decision it records names
+// degraded-isolation, never container — including when the firewall apply was
+// attempted and failed.
+func TestProxyRecordsCarryTheSessionsIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts func(Runtime) SessionOptions
+	}{
+		{
+			name: "no firewall",
+			opts: func(rt Runtime) SessionOptions {
+				opts := enforcedOptions(rt, nil)
+				opts.FirewallRunner = &fakeRunner{available: map[string]bool{}}
+				return opts
+			},
+		},
+		{
+			name: "firewall apply fails",
+			opts: func(rt Runtime) SessionOptions {
+				return enforcedOptions(rt, &fakeFirewall{failApply: true})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := newFakeRuntime()
+			auditor := &recordingAuditor{}
+			opts := tc.opts(rt)
+			opts.Auditor = auditor
+			s, err := StartSession(context.Background(), opts)
+			if err != nil {
+				t.Fatalf("StartSession() = %v", err)
+			}
+			defer func() { _ = s.Close() }()
+			if s.Isolation() != IsolationDegraded {
+				t.Fatalf("isolation = %q, want degraded", s.Isolation())
+			}
+
+			auditor.mu.Lock()
+			events := append([]ProxyEvent(nil), auditor.events...)
+			auditor.mu.Unlock()
+			if len(auditor.ofKind(EventProxyStart)) == 0 {
+				t.Fatal("degraded session recorded no proxy-start")
+			}
+			for _, ev := range events {
+				if ev.Kind == EventCACreated || ev.Kind == EventCAInstalled {
+					continue
+				}
+				if ev.Isolation != IsolationDegraded {
+					t.Errorf("event %q isolation = %q, want degraded-isolation", ev.Kind, ev.Isolation)
+				}
+			}
+		})
+	}
+}
+
+// TestStartAuditFailureLeavesNoListener pins fail-closed at start: when the
+// proxy-start decision cannot be recorded, the session refuses and leaves no
+// network, container, or listener behind.
+func TestStartAuditFailureLeavesNoListener(t *testing.T) {
+	rt := newFakeRuntime()
+	fw := &fakeFirewall{}
+	auditor := &recordingAuditor{err: errors.New("audit sink down")}
+	opts := enforcedOptions(rt, fw)
+	opts.Auditor = auditor
+	opts.ProxyAddr = "127.0.0.1:0"
+
+	if _, err := StartSession(context.Background(), opts); err == nil {
+		t.Fatal("StartSession() = nil, want a refusal when the start cannot be audited")
+	}
+	if networks, containers := rt.snapshot(); networks != 0 || containers != 0 {
+		t.Errorf("refused session left %d networks and %d containers, want none", networks, containers)
+	}
+	if len(fw.applied) != 0 && len(fw.removed) == 0 {
+		t.Errorf("firewall rules were left applied: %+v", fw.applied)
+	}
 }

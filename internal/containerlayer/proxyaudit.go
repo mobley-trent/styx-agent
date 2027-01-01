@@ -44,6 +44,11 @@ type ProxyEvent struct {
 	Reason string `json:"reason,omitempty"`
 	// Detail is the diagnostic: the cause, or the CA's path for a creation.
 	Detail string `json:"detail,omitempty"`
+	// Isolation is the session's enforcement level when the decision was made.
+	// The session stamps it rather than asking the manager back: the adapter is
+	// called while the manager holds its start lock, so a level read would
+	// deadlock (§9).
+	Isolation Isolation `json:"isolation,omitempty"`
 }
 
 // Auditor records proxy decisions in the session's audit trail (§9). A
@@ -60,6 +65,9 @@ func (p *EgressProxy) recordEvent(ev ProxyEvent) error {
 	}
 	if ev.Time.IsZero() {
 		ev.Time = p.now()
+	}
+	if ev.Isolation == "" {
+		ev.Isolation = p.isolation
 	}
 	return p.auditor.RecordProxyEvent(ev)
 }
