@@ -20,8 +20,9 @@ file — is documented in [RELEASING.md](RELEASING.md).
   findings; a run id that is unknown or matches more than one run is an error that names the
   session and the matches. Child runs are derived from the parent session events only, so the log
   format does not change. The parent view prints each run whole at its closing event, stacks blocks
-  when a run id repeats, and marks a closing event with no start as `(start missing)`. `/resume`'
-  picker detail line now carries the session's run count (`· 0 runs`, `· 1 run`, `· 3 runs`). (#176)
+  when a run id repeats, and marks a closing event with no start as `(start missing)`. The
+  `/resume` picker detail line now carries the session's run count (`· 0 runs`, `· 1 run`, `· 3
+  runs`). (#176)
 - Subagent run ids are now seeded from the session log at `/resume`, so one session never reuses a
   run id. The replay `/resume` already performs folds each role's persisted `KindSubagent` start
   events and takes the highest `<n>`, and the dispatcher's per-role sequence continues above it
