@@ -252,9 +252,16 @@ the one guess this command must not make.
 ### 6.1 Surface
 
 ```
-styx view <session-id | path.jsonl>
+styx view <session-id | path.jsonl> [--runs | --run <run-id>]
 ```
 
+- **Child-run selectors.** `--runs` prints the child-run index: one row per run in start order with
+  run id, role, status, turns, refused count, and the brief's first line; a session with no runs
+  prints `no child runs` and exits `0`. `--run <run-id>` prints one child run through the same
+  renderer with its header, brief, outcome, refusals, totals, and labelled findings block
+  ([`docs/child-runs.md`](child-runs.md) §4–§5). Both flags are optional and mutually exclusive;
+  each applies after the session is resolved. A printed view exits `0` even when the run's outcome
+  is `failed`, `cancelled`, or `incomplete` — the outcome is content, not the command's status.
 - **Offline, no server, no pager process.** It prints and exits; `styx view <id> | less` is the pager,
   `grep` is the filter, and `--skip`-style flags do not exist in v1. ADR-0001 already decided that
   the terminal is the pager; a viewer that re-implemented one would be the AltScreen mistake returning
@@ -263,7 +270,10 @@ styx view <session-id | path.jsonl>
   *new entry point* beside this one, not a rewrite of it (§6.5).
 - **Resolution:** an argument ending in `.jsonl` (or containing a path separator) is opened as a file;
   anything else is a session id resolved through `sessions.Store` for the current project. An unknown
-  id exits `1`, listing the ids that do exist.
+  id exits `1`, listing the ids that do exist. Child-run selection runs after resolution: an unknown
+  run id exits `1`, listing the session's run ids; an ambiguous run id exits `1`, listing every match
+  with its turn position and naming the session view (`styx view <session>`) as where both print.
+  `--runs` with `--run`, or `--run` without a run id, is a usage error, exit `2`.
 - **Output is plain text on stdout**, no ANSI — a viewer whose output depends on a TTY is a viewer
   that cannot be grepped, diffed, or pasted into a ticket.
 
@@ -275,7 +285,8 @@ In file order, through the one renderer (§7):
    generated-at stamp.
 2. **The transcript** — every persisted event: user turns, assistant text, reasoning, tool calls with
    their `verdict` and `reason`, tool results **in full** (the safety elision marker and its
-   pointer to the JSONL remain for pathological output), plans, diffs, subagent blocks, engagement
+   pointer to the JSONL remain for pathological output), plans, diffs, subagent blocks (each run
+   printed whole at its closing event, even when inner events interleave in the file), engagement
    activation, MCP lifecycle, isolation, errors, compaction, usage.
 3. **Reasoning prints.** This is the operator's own session on their own machine; unlike a `-n` run
    ([`docs/headless-ci.md`](headless-ci.md) §6.1), there is no pipeline that the inner monologue could
@@ -298,7 +309,8 @@ In file order, through the one renderer (§7):
 
 - **An unreadable line** prints `! unreadable record at line N: <reason>` and reading continues. A
   reader is not an enforcement point, and stopping at the first bad line would make a damaged log
-  unreadable exactly when someone needs it.
+  unreadable exactly when someone needs it. A child-run view uses the same rule: a damaged line
+  carries no `run_id`, so it is named at its line number rather than attributed to one run.
 - **An unknown event kind is skipped silently**, and an unknown key on a known kind is ignored: the
   same-major compatibility contract (`docs/spec.md` §10.1) is what makes an old viewer usable on a
   newer log.
@@ -312,15 +324,19 @@ view. Each of those is a different artifact's job or a later ticket.
 
 ### 6.5 The seam to child-session UX (item 14)
 
-Subagent runs are already bracketed in the JSONL (`KindSubagent` plus `subagent`/`run_id` on inner
-events), so the viewer prints them as folded blocks with **role and run attribution**, exactly as the transcript recorded them. A session may have children later; that becomes a second input surface
-(choose a run, then view it) beside `styx view`, which keeps its contract: one session id, one
-transcript. No tree, no picker, no nesting depth in this design.
+Subagent runs are bracketed in the JSONL (`KindSubagent` plus `subagent`/`run_id` on inner events),
+so the viewer prints them as folded blocks with **role and run attribution**, exactly as the
+transcript recorded them. A child run is a slice of that same log rather than a session of its own,
+so `styx view` keeps its contract: one session id, one transcript. There is no tree, no picker
+nested under `/resume`, and no nesting depth.
 
-Decided by [#151](https://github.com/mobley-trent/styx-agent/issues/151):
-[`docs/child-runs.md`](child-runs.md) makes the second surface `styx view --runs` and `--run <id>`,
-and makes a child run a slice of this same log rather than a session of its own — so the contract
-above stands, and a run is printed by the same renderer as the transcript it came from.
+Decided by [#151](https://github.com/mobley-trent/styx-agent/issues/151) and implemented in
+[#176](https://github.com/mobley-trent/styx-agent/issues/176)
+([`docs/child-runs.md`](child-runs.md)): the second surface beside `styx view` is
+`styx view <session> --runs` for the run index and `styx view <session> --run <run-id>` for one run,
+both printed by the same renderer as the transcript they came from. `/resume`'s picker detail line
+carries the session's run count (`· N runs`), and the parent view prints each run whole at its
+closing event.
 
 ## 7. One renderer, two front ends
 
