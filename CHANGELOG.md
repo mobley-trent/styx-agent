@@ -12,6 +12,12 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Subagent run ids are now seeded from the session log at `/resume`, so one session never reuses a
+  run id. The replay `/resume` already performs folds each role's persisted `KindSubagent` start
+  events and takes the highest `<n>`, and the dispatcher's per-role sequence continues above it
+  (`coder-1`, then `coder-2`). Ids stay `<role>-<n>`: nothing new is persisted and no format changes.
+  A fresh session still starts at 1. A log that already holds a duplicate id is not repaired; the
+  next dispatch still mints above it. (#175)
 - Remote MCP OAuth servers now authorize through an operator-only authorization-code flow with PKCE
   and a loopback callback. `styx mcp auth <server>` and the `/mcp` panel show a distinct server
   authorization card with the endpoint, issuer, scopes, callback, expiry, and the URL to open or
