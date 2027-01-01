@@ -163,6 +163,11 @@ type Harness struct {
 	// subagents is the session's delegation runner. A gate transition cancels
 	// every live run through it (docs/specialist-subagents.md §6.3).
 	subagents *subagent.Runner
+	// runSeeds is the highest persisted run-id number per role for the current
+	// session, folded from the replay at resume (docs/child-runs.md §2.3). A
+	// fresh session has none, so its first run id is <role>-1. A mode switch
+	// rebuilds the runner and carries these seeds across.
+	runSeeds map[string]uint64
 	// Prompt is the byte-stable system prompt (§3.3).
 	Prompt string
 	// WorkDir is the project root.
@@ -592,6 +597,7 @@ func loadEngagement(ctx context.Context, path string, now func() time.Time) (*en
 func (h *Harness) configure() error {
 	h.mu.Lock()
 	eng := h.Engagement
+	seeds := h.runSeeds
 	h.mu.Unlock()
 
 	mode := policy.ModeSafe
@@ -860,6 +866,7 @@ func (h *Harness) configure() error {
 			return engagementContext(eng, nil)
 		},
 	})
+	dispatcher.Seed(seeds)
 	dispatchTool := agent.DispatchSubagentTool(dispatcher)
 	dispatchTool.Description = subagent.ToolDescription()
 
@@ -1990,6 +1997,19 @@ func (h *Harness) emit(ev sessions.Event) {
 	}
 
 	h.mu.Lock()
+	// Keep the per-role run seeds current as runs start, so a mode switch that
+	// rebuilds the runner never seeds it below a run this process already
+	// minted (docs/child-runs.md §2.3).
+	if ev.Kind == sessions.KindSubagent && ev.Detail == subagent.DetailStart {
+		for role, n := range subagent.SeedsFromEvents([]sessions.Event{ev}) {
+			if n > h.runSeeds[role] {
+				if h.runSeeds == nil {
+					h.runSeeds = map[string]uint64{}
+				}
+				h.runSeeds[role] = n
+			}
+		}
+	}
 	session, ui := h.session, h.ui
 	if ui == nil && !h.uiAttached && ev.Kind == sessions.KindMCP && len(h.backlog) < preUIAttachDepth {
 		h.backlog = append(h.backlog, ev)
@@ -2377,6 +2397,7 @@ func (h *Harness) Resume(id string) (sessions.Summary, error) {
 		return sessions.Summary{}, err
 	}
 	conversation := agent.Conversation(events)
+	seeds := subagent.SeedsFromEvents(events)
 	resumed, err := h.sessions.Resume(h.WorkDir, match.ID)
 	if err != nil {
 		return sessions.Summary{}, err
@@ -2386,7 +2407,12 @@ func (h *Harness) Resume(id string) (sessions.Summary, error) {
 	previous := h.session
 	h.session = resumed
 	h.messages = conversation
+	runner := h.subagents
+	h.runSeeds = seeds
 	h.mu.Unlock()
+	if runner != nil {
+		runner.Seed(seeds)
+	}
 	if previous != nil {
 		_ = previous.Close()
 	}

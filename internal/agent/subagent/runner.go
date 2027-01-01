@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/mobley-trent/styx-agent/internal/agent"
 	"github.com/mobley-trent/styx-agent/internal/model"
@@ -73,13 +74,18 @@ type Config struct {
 }
 
 // Runner implements agent.Dispatcher over the built-in presets (§4.2, §5.4).
-// It is safe for concurrent use: each run gets a fresh sequence number, and a
-// dispatch past the concurrent-run cap waits its turn.
+// It is safe for concurrent use: each run gets a fresh sequence number per
+// role, and a dispatch past the concurrent-run cap waits its turn.
 type Runner struct {
 	cfg   Config
-	seq   atomic.Uint64
 	slots int
 	limit *runLimiter
+
+	seqMu sync.Mutex
+	// seqs holds the highest run-id number minted or seeded per role. A run id
+	// is an address within the session (docs/child-runs.md §2.3), so the
+	// caller seeds these from a resumed session's log.
+	seqs map[string]uint64
 
 	mu sync.Mutex
 	// runs holds the cancel cause of every dispatch that has not returned yet —
@@ -93,7 +99,59 @@ func New(cfg Config) *Runner {
 	if slots <= 0 {
 		slots = DefaultMaxConcurrentRuns
 	}
-	return &Runner{cfg: cfg, slots: slots, limit: newRunLimiter(slots), runs: map[string]context.CancelCauseFunc{}}
+	return &Runner{cfg: cfg, slots: slots, limit: newRunLimiter(slots), seqs: map[string]uint64{}, runs: map[string]context.CancelCauseFunc{}}
+}
+
+// Seed sets each role's run-id sequence from the session's persisted log
+// (docs/child-runs.md §2.3): the value is the highest <n> already recorded for
+// that role, so the next dispatch mints <role>-<n+1>. A role absent from the
+// map starts at 1. Seeding replaces the sequences; a fresh session seeds an
+// empty map and mints coder-1 first.
+func (r *Runner) Seed(seeds map[string]uint64) {
+	r.seqMu.Lock()
+	defer r.seqMu.Unlock()
+	r.seqs = make(map[string]uint64, len(seeds))
+	for role, n := range seeds {
+		r.seqs[role] = n
+	}
+}
+
+// SeedsFromEvents folds a session's persisted events into the per-role
+// starting sequence a resumed session seeds its Runner with (docs/child-runs.md
+// §2.3): each role maps to the highest <n> on a persisted start event. A
+// malformed run id is ignored; a duplicate already in the log stays as it is,
+// because the log is never rewritten and resolving an ambiguous address
+// belongs to the viewer.
+func SeedsFromEvents(events []sessions.Event) map[string]uint64 {
+	seeds := map[string]uint64{}
+	for _, ev := range events {
+		if ev.Kind != sessions.KindSubagent || ev.Detail != DetailStart || ev.Subagent == "" {
+			continue
+		}
+		idx := strings.LastIndex(ev.RunID, "-")
+		if idx < 0 || ev.RunID[:idx] != ev.Subagent {
+			continue
+		}
+		n, err := strconv.ParseUint(ev.RunID[idx+1:], 10, 64)
+		if err != nil {
+			continue
+		}
+		if n > seeds[ev.Subagent] {
+			seeds[ev.Subagent] = n
+		}
+	}
+	return seeds
+}
+
+// nextRunID mints the next run id for a role.
+func (r *Runner) nextRunID(role string) string {
+	r.seqMu.Lock()
+	defer r.seqMu.Unlock()
+	if r.seqs == nil {
+		r.seqs = map[string]uint64{}
+	}
+	r.seqs[role]++
+	return fmt.Sprintf("%s-%d", role, r.seqs[role])
 }
 
 // SetRegistry replaces the session registry a run draws its preset's allowlist
@@ -186,7 +244,7 @@ func (r *Runner) Dispatch(ctx context.Context, req agent.DispatchRequest) (strin
 	// transition too, rather than starting under an authorization that is gone.
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	runID := fmt.Sprintf("%s-%d", preset.Name, r.seq.Add(1))
+	runID := r.nextRunID(preset.Name)
 	r.register(runID, cancel)
 	defer r.unregister(runID)
 

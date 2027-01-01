@@ -390,6 +390,100 @@ func TestRunnerEmitsLifecycleEvents(t *testing.T) {
 	}
 }
 
+// TestRunnerFreshSessionStartsAtOne pins §2.3 for a fresh session: per-role
+// sequences start at 1, so the first coder is coder-1, the second coder is
+// coder-2, and a different role still starts at 1.
+func TestRunnerFreshSessionStartsAtOne(t *testing.T) {
+	fake := fakemodel.New(fakemodel.WithRepeatLast(true), fakemodel.WithTurns(fakemodel.Text("done")))
+	var runs []string
+	runner := New(Config{
+		Client:   fake,
+		Registry: fullRegistry(t, nil),
+		Engine:   safeEngine(t),
+		Audit:    audit.NewWriter(&bytes.Buffer{}),
+		Emit: func(ev sessions.Event) {
+			if ev.Kind == sessions.KindSubagent && ev.Detail == DetailStart {
+				runs = append(runs, ev.RunID)
+			}
+		},
+	})
+	for _, role := range []string{"coder", "coder", "recon"} {
+		if _, err := runner.Dispatch(context.Background(), agent.DispatchRequest{Role: role, Task: "work"}); err != nil {
+			t.Fatalf("Dispatch(%s) = %v, want nil", role, err)
+		}
+	}
+	want := []string{"coder-1", "coder-2", "recon-1"}
+	if len(runs) != len(want) {
+		t.Fatalf("run ids = %v, want %v", runs, want)
+	}
+	for i := range want {
+		if runs[i] != want[i] {
+			t.Errorf("run id %d = %q, want %q", i, runs[i], want[i])
+		}
+	}
+}
+
+// TestRunnerSeededSequenceContinuesAbovePersisted pins §2.3 for a resumed
+// session: seeding a role at its highest persisted number makes the next
+// dispatch mint the next number, while an unseeded role still starts at 1.
+func TestRunnerSeededSequenceContinuesAbovePersisted(t *testing.T) {
+	fake := fakemodel.New(fakemodel.WithRepeatLast(true), fakemodel.WithTurns(fakemodel.Text("done")))
+	var runs []string
+	runner := New(Config{
+		Client:   fake,
+		Registry: fullRegistry(t, nil),
+		Engine:   safeEngine(t),
+		Audit:    audit.NewWriter(&bytes.Buffer{}),
+		Emit: func(ev sessions.Event) {
+			if ev.Kind == sessions.KindSubagent && ev.Detail == DetailStart {
+				runs = append(runs, ev.RunID)
+			}
+		},
+	})
+	runner.Seed(map[string]uint64{"coder": 2, "recon": 5})
+	for _, role := range []string{"coder", "recon", "coder"} {
+		if _, err := runner.Dispatch(context.Background(), agent.DispatchRequest{Role: role, Task: "work"}); err != nil {
+			t.Fatalf("Dispatch(%s) = %v, want nil", role, err)
+		}
+	}
+	want := []string{"coder-3", "recon-6", "coder-4"}
+	if len(runs) != len(want) {
+		t.Fatalf("run ids = %v, want %v", runs, want)
+	}
+	for i := range want {
+		if runs[i] != want[i] {
+			t.Errorf("run id %d = %q, want %q", i, runs[i], want[i])
+		}
+	}
+}
+
+// TestSeedsFromEventsFoldsOnlyStartEvents pins the resume fold: the highest <n>
+// per role over start events, ignoring non-start events, mismatched roles and
+// malformed ids. A duplicate does not change the answer.
+func TestSeedsFromEventsFoldsOnlyStartEvents(t *testing.T) {
+	events := []sessions.Event{
+		{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-1", Detail: DetailStart},
+		{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-1", Detail: DetailStart},
+		{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-4", Detail: DetailReport},
+		{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-7", Detail: DetailStart},
+		{Kind: sessions.KindSubagent, Subagent: "exploit-dev", RunID: "exploit-dev-3", Detail: DetailStart},
+		{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "recon-9", Detail: DetailStart},
+		{Kind: sessions.KindSubagent, Subagent: "coder", RunID: "coder-x", Detail: DetailStart},
+		{Kind: sessions.KindSubagent, Subagent: "recon", Detail: DetailStart},
+		{Kind: sessions.KindToolCall, Subagent: "coder", RunID: "coder-12"},
+	}
+	got := SeedsFromEvents(events)
+	want := map[string]uint64{"coder": 7, "exploit-dev": 3}
+	if len(got) != len(want) {
+		t.Fatalf("SeedsFromEvents() = %v, want %v", got, want)
+	}
+	for role, n := range want {
+		if got[role] != n {
+			t.Errorf("seed[%s] = %d, want %d", role, got[role], n)
+		}
+	}
+}
+
 func TestRunnerRunIDsAreUnique(t *testing.T) {
 	reg := fullRegistry(t, nil)
 	fake := fakemodel.New(fakemodel.WithRepeatLast(true), fakemodel.WithTurns(fakemodel.Text("done")))
