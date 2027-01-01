@@ -205,7 +205,7 @@ func modelOptions(h *Harness) []tui.Option {
 		opts = append(opts, tui.Option{
 			Value:  m.ID,
 			Label:  label,
-			Detail: fmt.Sprintf("%d token window", m.ContextWindow),
+			Detail: fmt.Sprintf("%d token window · %s", m.ContextWindow, m.EffectiveProvider()),
 		})
 	}
 	return opts

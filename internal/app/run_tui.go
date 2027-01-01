@@ -108,6 +108,7 @@ func runTUI(ctx context.Context, h *Harness) error {
 	if width, ok := terminalWidth(h.out); ok {
 		_ = tui.WriteBanner(h.out, width, h.Version)
 	}
+	h.printDegradedCapabilities(h.out)
 
 	model := tui.New(h.tuiConfig(turns, submit))
 
@@ -354,7 +355,7 @@ func (h *Harness) modelCommand(arg string) (string, error) {
 			if m.ID == current {
 				mark = "*"
 			}
-			fmt.Fprintf(&b, "\n  %s %-16s %d token window", mark, m.ID, m.ContextWindow)
+			fmt.Fprintf(&b, "\n  %s %-16s %d token window (%s)", mark, m.ID, m.ContextWindow, m.EffectiveProvider())
 		}
 		b.WriteString("\n\nswitch with /model <id>; compaction rescales to the new window")
 		return b.String(), nil
@@ -375,6 +376,9 @@ func (h *Harness) modelCommand(arg string) (string, error) {
 
 	if h.compactor != nil {
 		h.compactor.SetContextWindow(info.ContextWindow)
+		if _, explicit := h.Config.Routing["summarizer"]; !explicit {
+			h.compactor.SetSummarizerWindow(info.ContextWindow)
+		}
 	}
 	return fmt.Sprintf("model: %s (compaction threshold rescaled to the %d token window)", arg, info.ContextWindow), nil
 }

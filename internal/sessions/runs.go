@@ -81,6 +81,9 @@ type Run struct {
 	RanUnasked       int
 	OperatorApproved int
 	Refused          int
+	// Model is the model ID the run used, folded from its own events
+	// (docs/providers-and-routing.md §7). Empty when no event named one.
+	Model string
 	// Usage is the run's token totals.
 	Usage RunUsage
 }
@@ -141,6 +144,9 @@ func RunIndex(events []Event) []Run {
 		}
 		r := &runs[idx]
 		r.Events = append(r.Events, ev)
+		if ev.Model != "" {
+			r.Model = ev.Model
+		}
 		if ev.Turn > r.Turns {
 			r.Turns = ev.Turn
 		}

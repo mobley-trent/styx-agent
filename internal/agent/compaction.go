@@ -59,6 +59,9 @@ type CompactionSettings struct {
 	KeepTurns int
 	// ContextWindow is the active model's context size in tokens (§3.1).
 	ContextWindow int
+	// SummarizerWindow is the summarizer model's context size in tokens
+	// (docs/providers-and-routing.md §4.5). Zero means use ContextWindow.
+	SummarizerWindow int
 }
 
 // normalized returns the settings with spec defaults filled in.
@@ -143,6 +146,17 @@ func (c *Compactor) SetContextWindow(tokens int) {
 	}
 	c.mu.Lock()
 	c.settings.ContextWindow = tokens
+	c.mu.Unlock()
+}
+
+// SetSummarizerWindow rescales the summarizer input clip to a new summarizer
+// model window (§4.5). A non-positive window is ignored.
+func (c *Compactor) SetSummarizerWindow(tokens int) {
+	if tokens <= 0 {
+		return
+	}
+	c.mu.Lock()
+	c.settings.SummarizerWindow = tokens
 	c.mu.Unlock()
 }
 
@@ -232,7 +246,8 @@ func (c *Compactor) compact(ctx context.Context, messages []model.Message, instr
 	summarized := 0
 	final := refreshed
 	if needSummary {
-		summary, err := c.summarizer.Summarize(ctx, instruction, toSummarize)
+		segment := clipSegment(toSummarize, summarizerInputWindow(settings), c.counter)
+		summary, err := c.summarizer.Summarize(ctx, instruction, segment)
 		if err != nil {
 			return nil, nil, fmt.Errorf("compaction: summarize oldest segment: %w", err)
 		}
@@ -263,6 +278,49 @@ func (c *Compactor) compact(ctx context.Context, messages []model.Message, instr
 	}
 	result.Detail = describe(result)
 	return final, result, nil
+}
+
+// summarizerInputWindow is the smaller of the run's window and the
+// summarizer's own (docs/providers-and-routing.md §4.5). Zero means unbounded.
+func summarizerInputWindow(settings CompactionSettings) int {
+	window := 0
+	if settings.ContextWindow > 0 {
+		window = settings.ContextWindow
+	}
+	if settings.SummarizerWindow > 0 && (window == 0 || settings.SummarizerWindow < window) {
+		window = settings.SummarizerWindow
+	}
+	return window
+}
+
+// clipSegment bounds the summarizer's input to a token window. It drops the
+// oldest messages first and truncates the final message if a single message
+// still exceeds the window.
+func clipSegment(messages []model.Message, maxTokens int, counter TokenCounter) []model.Message {
+	if maxTokens <= 0 || counter.Count(messages) <= maxTokens {
+		return messages
+	}
+	start := 0
+	for start < len(messages)-1 && counter.Count(messages[start:]) > maxTokens {
+		start++
+	}
+	out := append([]model.Message(nil), messages[start:]...)
+	for counter.Count(out) > maxTokens && len(out) > 0 {
+		last := &out[len(out)-1]
+		if len(last.Content) == 0 {
+			break
+		}
+		excess := counter.Count(out) - maxTokens
+		cut := excess * 4
+		if cut < 1 {
+			cut = 1
+		}
+		if cut > len(last.Content) {
+			cut = len(last.Content)
+		}
+		last.Content = last.Content[:len(last.Content)-cut]
+	}
+	return out
 }
 
 // splitKeep partitions a conversation into the eligible prefix and the kept

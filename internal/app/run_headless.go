@@ -79,6 +79,7 @@ func runHeadless(ctx context.Context, h *Harness) error {
 	}()
 
 	h.printIdentity()
+	h.printDegradedCapabilities(h.errWriter())
 	// Diff scope is legible before the first turn: what the change narrowed to,
 	// and what contributed nothing (docs/headless-ci.md §11.2).
 	h.printDiffScope(printer)
@@ -197,7 +198,14 @@ func (h *Harness) printSummary(result agent.Result, denied int) {
 		_, _ = fmt.Fprintf(w, "styx: usage %s tokens · %s\n",
 			thousands(usage.TotalTokens), budget.Spend{Spent: cost, Cap: ceiling})
 	} else {
-		_, _ = fmt.Fprintf(w, "styx: usage %s tokens · $%.4f\n", thousands(usage.TotalTokens), cost)
+		h.mu.Lock()
+		unpriced := h.unpriced
+		h.mu.Unlock()
+		if unpriced {
+			_, _ = fmt.Fprintf(w, "styx: usage %s tokens · cost —\n", thousands(usage.TotalTokens))
+		} else {
+			_, _ = fmt.Fprintf(w, "styx: usage %s tokens · $%.4f\n", thousands(usage.TotalTokens), cost)
+		}
 	}
 	if denied > 0 {
 		_, _ = fmt.Fprintf(w, "styx: denied %d %s (run not clean)\n", denied, plural(denied, "prompt", "prompts"))

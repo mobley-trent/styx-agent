@@ -127,6 +127,9 @@ type Record struct {
 	// could exploit is legible as one from its own trail. Empty for every call
 	// that is not exploit-class.
 	Autonomy string `json:"autonomy,omitempty"`
+	// Model is the resolved model ID that proposed the call, harness-stamped
+	// (docs/providers-and-routing.md §7). Empty on rows from before the field.
+	Model string `json:"model,omitempty"`
 	// CacheHit marks a call the harness answered from a cache it already held,
 	// so nothing was sent outside. It is a note on the decision, not a
 	// different decision: the model asked, and the trail records that it did

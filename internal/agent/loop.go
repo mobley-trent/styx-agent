@@ -195,13 +195,16 @@ type Loop struct {
 	// operator swap models mid-session without rebuilding the loop (§3.1). Nil
 	// keeps the fixed model.
 	modelResolver func() string
-	maxTurns      int
-	maxParallel   int
-	maxRepairs    int
-	maxOutput     int
-	prompter      Prompter
-	reviewer      DiffReviewer
-	planner       PlanApprover
+	// turnModel is the model ID resolved for the current turn, stamped into
+	// audit rows.
+	turnModel   string
+	maxTurns    int
+	maxParallel int
+	maxRepairs  int
+	maxOutput   int
+	prompter    Prompter
+	reviewer    DiffReviewer
+	planner     PlanApprover
 	// operatorless marks a loop whose prompts have nobody to answer them
 	// (docs/headless-ci.md §3): a prompt resolves to a deny carrying
 	// no-operator, and a diff is applied only when the call was already
@@ -672,6 +675,7 @@ func (l *Loop) streamTurn(ctx context.Context, messages []model.Message, turn in
 	// Resolve the model once per turn and reuse it for the request and the
 	// usage event, so a mid-turn /model swap cannot misprice the turn.
 	modelID := l.currentModel()
+	l.turnModel = modelID
 	ch, err := l.client.StreamTurn(ctx, model.ModelRequest{
 		Model:    modelID,
 		Messages: messages,
@@ -982,6 +986,10 @@ func (l *Loop) writeAudit(call model.ToolCall, params map[string]any, verdict au
 	if l.audit == nil {
 		return errors.New("no audit writer configured")
 	}
+	modelID := l.turnModel
+	if modelID == "" {
+		modelID = l.currentModel()
+	}
 	record := audit.Record{
 		Mode:      audit.Mode(l.engine.Mode()),
 		Tool:      call.Name,
@@ -990,6 +998,7 @@ func (l *Loop) writeAudit(call model.ToolCall, params map[string]any, verdict au
 		Reason:    string(reason),
 		Subagent:  l.subagent,
 		Isolation: l.isolation(),
+		Model:     modelID,
 		CacheHit:  cacheHit,
 	}
 	// An exploit-class decision records the level that governed it, so an

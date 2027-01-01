@@ -2,9 +2,18 @@ package model
 
 import "time"
 
+// Billing clock values (docs/providers-and-routing.md §3.3).
+const (
+	// BillingPeakHalved applies the weekday peak windows and halves off-peak.
+	BillingPeakHalved = "peak_halved"
+	// BillingFlat charges the stated rates at any hour.
+	BillingFlat = "flat"
+)
+
 // Pricing is a model's per-million-token rates at peak, in US dollars, plus
-// the cache-hit input rate (§3.1). The rates are the published peak prices;
-// off-peak billing is half (See Cost).
+// the cache-hit input rate and the provider's declared billing clock (§3.1,
+// docs/providers-and-routing.md §3.3). The zero Billing value keeps the legacy
+// peak_halved clock.
 type Pricing struct {
 	// InputPerMillion is the cache-miss prompt rate at peak.
 	InputPerMillion float64
@@ -12,6 +21,8 @@ type Pricing struct {
 	OutputPerMillion float64
 	// CacheHitPerMillion is the cached-prompt input rate at peak.
 	CacheHitPerMillion float64
+	// Billing is peak_halved or flat. Empty means peak_halved (legacy).
+	Billing string
 }
 
 // Cost reports the dollar cost of a turn's usage at a moment in time. Prompt
@@ -30,7 +41,7 @@ func (p Pricing) Cost(u Usage, at time.Time) float64 {
 	total := float64(hit)*costPerToken(p.CacheHitPerMillion) +
 		float64(miss)*costPerToken(p.InputPerMillion) +
 		float64(u.CompletionTokens)*costPerToken(p.OutputPerMillion)
-	if !IsPeak(at) {
+	if p.Billing != BillingFlat && !IsPeak(at) {
 		total /= 2
 	}
 	return total
