@@ -301,8 +301,8 @@ func TestMCPAuthorizeReconnectsAndRegistersTools(t *testing.T) {
 			continue
 		}
 		foundAuth = true
-		if rec.Auth.Action != audit.AuthAuthorize || rec.Auth.Server != "vendor" || rec.Auth.Issuer != stub.issuer {
-			t.Errorf("auth audit record = %+v, want authorize vendor by %s", rec.Auth, stub.issuer)
+		if rec.Event != string(audit.AuthAuthorize) || rec.Auth.Server != "vendor" || rec.Auth.Issuer != stub.issuer {
+			t.Errorf("auth audit record = %+v (event %q), want authorize vendor by %s", rec.Auth, rec.Event, stub.issuer)
 		}
 		if redispatched := strings.Contains(fmt.Sprint(rec.Auth), "access-token"); redispatched {
 			t.Errorf("auth audit record carries a token: %+v", rec.Auth)
@@ -468,8 +468,8 @@ func TestMCPCLIAuthorizeListAndRevoke(t *testing.T) {
 	if len(records) != 1 || records[0].Kind != audit.KindAuth || records[0].Auth == nil {
 		t.Fatalf("audit records = %+v, want one auth record", records)
 	}
-	if records[0].Auth.Action != audit.AuthAuthorize || records[0].Auth.Server != "vendor" || records[0].Auth.Issuer != stub.issuer || len(records[0].Auth.Scopes) == 0 || records[0].Auth.Expiry.IsZero() {
-		t.Errorf("auth audit = %+v, want authorize metadata", records[0].Auth)
+	if records[0].Event != string(audit.AuthAuthorize) || records[0].Auth.Server != "vendor" || records[0].Auth.Issuer != stub.issuer || len(records[0].Auth.Scopes) == 0 || records[0].Auth.Expiry.IsZero() {
+		t.Errorf("auth audit = %+v (event %q), want authorize metadata", records[0].Auth, records[0].Event)
 	}
 	if strings.Contains(string(rawAudit), "access-token") || strings.Contains(string(rawAudit), "refresh-token") {
 		t.Errorf("audit trail carried a token value:\n%s", rawAudit)
@@ -513,7 +513,7 @@ func TestMCPCLIAuthorizeListAndRevoke(t *testing.T) {
 	}
 	//nolint:gosec // test reads the audit file written in its own temp dir.
 	rawAudit, _ = os.ReadFile(filepath.Join(dir, audit.SessionFileName(now)))
-	if !strings.Contains(string(rawAudit), `"action":"revoke"`) {
+	if !strings.Contains(string(rawAudit), `"kind":"auth"`) || !strings.Contains(string(rawAudit), `"event":"revoke"`) {
 		t.Errorf("audit trail has no revoke entry:\n%s", rawAudit)
 	}
 

@@ -233,9 +233,11 @@ a lifecycle `Detail` string, not the TUI. The store's API hands out an `oauth2.T
 string, so a caller cannot render what it never receives. An error path that would echo a token or a
 `refresh_token` response body is a bug, and §14 tests for it.
 
-**What the audit records.** Authorization, refresh, and revocation are audit entries (§9) carrying
-server name, issuer, granted scopes, expiry, and the action — the *fact* that a grant exists and what
-it covers. Never a token, never a client secret.
+**What the audit records.** Authorization, refresh, and revocation are audit entries (§9) of their
+own entry kind (`kind: "auth"`), with `event` naming the action (`authorize`, `refresh`, `revoke`)
+and metadata carrying the server name, issuer, granted scopes, and expiry — the *fact* that a grant
+exists and what it covers. They carry no verdict, no tool call, and never a token or a client
+secret.
 
 **What the operator sees.** In `/mcp` and in `styx mcp auth`: authorized, expired, or none, with the
 expiry date and the scopes, plus the token file's path. Seeing the scopes matters more than seeing

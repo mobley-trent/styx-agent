@@ -82,12 +82,13 @@ const (
 	AuthRevoke AuthAction = "revoke"
 )
 
-// AuthEntry is the metadata an authorization record carries: the server, its
-// issuer, the granted scopes, and when the grant expires. It never carries a
-// token, a client secret, or any other value (§6).
+// AuthEntry is what an authorization record reports: the action and the
+// metadata (the server, its issuer, the granted scopes, and when the grant
+// expires). It never carries a token, a client secret, or any other value (§6).
 type AuthEntry struct {
-	// Action is authorize, refresh, or revoke.
-	Action AuthAction `json:"action"`
+	// Action is authorize, refresh, or revoke. It is written as the record's
+	// top-level event, not inside the auth metadata object.
+	Action AuthAction `json:"-"`
 	// Server is the configured server's name.
 	Server string `json:"server"`
 	// Issuer is the authorization server's issuer identifier.
@@ -100,10 +101,10 @@ type AuthEntry struct {
 
 // Record is one audit line: one decision, as the forensic record of what the
 // agent attempted (§7.5). An authorization entry is its own kind (§7.5): Kind
-// is KindAuth, Event is empty, and Auth carries its metadata, with no verdict.
-// A proxy decision is likewise its own kind: Kind is KindProxy, Event names the
-// decision, and the decision's content (listener, host, reason, detail) is
-// carried without a verdict.
+// is KindAuth, Event is authorize, refresh, or revoke, and Auth carries its
+// metadata, with no verdict. A proxy decision is likewise its own kind: Kind
+// is KindProxy, Event names the decision, and the decision's content (listener,
+// host, reason, detail) is carried without a verdict.
 type Record struct {
 	// Timestamp is when the decision was recorded. A zero value is stamped by
 	// the writer's clock.
@@ -113,9 +114,9 @@ type Record struct {
 	// decision. Readers skip kinds they do not know (the same-major contract,
 	// §10.6).
 	Kind string `json:"kind,omitempty"`
-	// Event names the decision within a non-verdict kind. For KindProxy it is
-	// proxy-start, proxy-restart, proxy-stop, ca-create, ca-install, or
-	// scope-denial.
+	// Event names the decision within a non-verdict kind. For KindAuth it is
+	// authorize, refresh, or revoke; for KindProxy it is proxy-start,
+	// proxy-restart, proxy-stop, ca-create, ca-install, or scope-denial.
 	Event string `json:"event,omitempty"`
 	// Mode is the harness mode in force when the call was decided.
 	Mode Mode `json:"mode"`
@@ -310,18 +311,19 @@ func (w *Writer) Append(rec Record) error {
 }
 
 // AppendAuth writes one authorization entry: authorize, refresh, or revoke, as
-// its own entry kind carrying server, issuer, scopes, and expiry (spec §7.5,
-// docs/mcp-remote-and-oauth.md §6, §9). Fail closed: a non-nil error means the
-// entry is not in the trail, and an authorization whose entry cannot be
-// written must be refused.
+// its own entry kind carrying the action as its event plus server, issuer,
+// scopes, and expiry (spec §7.5, docs/mcp-remote-and-oauth.md §6, §9). Fail
+// closed: a non-nil error means the entry is not in the trail, and an
+// authorization whose entry cannot be written must be refused.
 func (w *Writer) AppendAuth(entry AuthEntry, mode Mode) error {
 	if entry.Scopes == nil {
 		entry.Scopes = []string{}
 	}
 	return w.Append(Record{
-		Kind: KindAuth,
-		Mode: mode,
-		Auth: &entry,
+		Kind:  KindAuth,
+		Event: string(entry.Action),
+		Mode:  mode,
+		Auth:  &entry,
 	})
 }
 

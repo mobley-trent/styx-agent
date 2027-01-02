@@ -8,8 +8,8 @@ import (
 )
 
 // TestAppendAuthEntryIsItsOwnKind pins the auth entry shape: a distinct kind
-// carrying server, issuer, scopes, and expiry, with no verdict, no tool call,
-// and no value.
+// with the action as its event, carrying server, issuer, scopes, and expiry,
+// with no verdict, no tool call, and no value.
 func TestAppendAuthEntryIsItsOwnKind(t *testing.T) {
 	var sink bytes.Buffer
 	w := NewWriter(&sink, WithClock(fixedClock(t)))
@@ -31,6 +31,9 @@ func TestAppendAuthEntryIsItsOwnKind(t *testing.T) {
 	if raw["kind"] != KindAuth {
 		t.Errorf("kind = %v, want %q", raw["kind"], KindAuth)
 	}
+	if raw["event"] != string(AuthRefresh) {
+		t.Errorf("event = %v, want %q", raw["event"], AuthRefresh)
+	}
 	if raw["mode"] != string(ModeEngagement) {
 		t.Errorf("mode = %v, want engagement", raw["mode"])
 	}
@@ -50,8 +53,11 @@ func TestAppendAuthEntryIsItsOwnKind(t *testing.T) {
 	if !ok {
 		t.Fatalf("auth = %v, want an object", raw["auth"])
 	}
-	if auth["action"] != string(AuthRefresh) || auth["server"] != "vendor" || auth["issuer"] != "https://auth.vendor.example" {
-		t.Errorf("auth = %v, want action/server/issuer", auth)
+	if auth["server"] != "vendor" || auth["issuer"] != "https://auth.vendor.example" {
+		t.Errorf("auth = %v, want server/issuer", auth)
+	}
+	if _, hasAction := auth["action"]; hasAction {
+		t.Errorf("auth entry repeats the action inside auth: %v", auth)
 	}
 	if got := auth["expiry"]; got != expiry.Format(time.RFC3339) {
 		t.Errorf("expiry = %v, want %s", got, expiry.Format(time.RFC3339))
