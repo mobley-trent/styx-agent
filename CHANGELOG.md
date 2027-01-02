@@ -12,6 +12,12 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- Proxy audit records are now non-verdict entries: lifecycle, CA creation and installation, and
+  scope denials record `kind: "proxy"`, an `event`, mode, and isolation (including
+  `degraded-isolation` for degraded sessions), with decision content only and no `verdict`,
+  `tool`, or `params`. A start whose audit write fails leaves no listener; a denial whose audit
+  write fails still returns `403` and names the failure. MCP authorization records share the same
+  shape: `kind: "auth"` with a top-level `event` for authorize, refresh, or revoke. (#182)
 - Provider breadth and per-agent model routing. A `providers:` block declares each
   OpenAI-compatible endpoint with its `base_url`, `api_key_env` variable name (empty means no
   credential), closed `capabilities` set (`strict_tools`, `reasoning`), `billing` clock

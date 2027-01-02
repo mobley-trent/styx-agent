@@ -623,9 +623,10 @@ engagement state changes mid-session, so they cannot be part of that byte-stable
   except into the audit file itself.
 - **Fail closed**: audit-write failure denies the tool call.
 - The audit also records a remote MCP server's authorization, refresh, and revocation as their own
-  entry kind (server, issuer, scopes, expiry) rather than a verdict: a security action that is not a
-  tool call still must not go unrecorded, and an authorization whose entry cannot be written is
-  refused ([`docs/mcp-remote-and-oauth.md`](mcp-remote-and-oauth.md) §6, §9).
+  entry kind, with the action as `event` and metadata (server, issuer, scopes, expiry) rather than
+  a verdict: a security action that is not a tool call still must not go unrecorded, and an
+  authorization whose entry cannot be written is refused
+  ([`docs/mcp-remote-and-oauth.md`](mcp-remote-and-oauth.md) §6, §9).
 - Engagement end appends a timestamped engagement-notes block to STYX.md (§10.2).
 
 ---
