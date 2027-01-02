@@ -81,7 +81,10 @@ func NewManager(opts ManagerOptions) *Manager {
 
 // Start brings the session up if it is not already running, and is idempotent.
 // A failed start is cached, so a broken runtime is reported once, not retried
-// on every exec.
+// on every exec. A start that ended on a context deadline or cancellation is
+// not cached: such an error says nothing about the runtime's health, and a
+// slow image pull that timed out may succeed on a later call once the image is
+// local.
 func (m *Manager) Start(ctx context.Context) (*Session, error) {
 	// The lock spans the start so two concurrent execs cannot race into two
 	// containers. The callback is invoked after unlocking, so it can read the
@@ -100,7 +103,9 @@ func (m *Manager) Start(ctx context.Context) (*Session, error) {
 
 	session, rt, err := m.start(ctx, m.opts)
 	if err != nil {
-		m.startErr = err
+		if !retryableStartError(err) {
+			m.startErr = err
+		}
 		m.isolation = IsolationUnavailable
 		m.mu.Unlock()
 		if rt != nil {
@@ -124,6 +129,13 @@ func (m *Manager) Start(ctx context.Context) (*Session, error) {
 		onStart(info)
 	}
 	return session, nil
+}
+
+// retryableStartError reports whether a failed start may succeed on a later
+// attempt. A context that ended (deadline or cancellation) is not a verdict
+// on the runtime or the session configuration, so it must not be cached.
+func retryableStartError(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
 // start builds the runtime and session. It runs outside the manager's lock so
