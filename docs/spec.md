@@ -297,6 +297,8 @@ Decisions #6 and #8; the assembly ticket's fold note adds the skill tool here (#
 | `code_exec` | multi-language snippets (`lang` parameter; python3 first) against runtimes present in the container image (`python3` and `node` are promised by the default sandbox image, [`docs/sandbox-image.md`](sandbox-image.md) §2.1) | container egress rules apply |
 | `web_fetch` | harness-side URL fetch | scope-checked |
 | `browser_navigate` / `browser_read` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_download` | the harness's host browser: load a URL, read the page's numbered aria snapshot, act on a snapshot handle, or write a screenshot/download artifact | scope-checked (`browser_navigate.url`) |
+| `proxy_history` / `proxy_exchange` | read the session's redacted capture: list recent exchanges newest first with a `METHOD host path` glob, or read one exchange in full with redacted headers and bounded bodies | no |
+| `proxy_replay` | re-send a captured exchange through the running interception proxy with optional method, `url`, `headers_json`, and body overrides; an elided body refuses instead of sending a truncated one | scope-checked (`proxy_replay.url`) |
 | `ssh_logs` | read-only remote log fetch over SSH; harness-enforced read-only command allowlist (cat/tail/grep/zgrep-class) | scope-checked |
 | `web_search` | harness-side web search through the compiled-in provider; results are untrusted third-party text and are never fetched; a query already asked this session is answered from a session cache, so it sends nothing and costs nothing, and its result and audit entry say so | public-source reach (`roe.osint_allowed`) |
 | `dispatch_subagent` | spawn a role-preset subagent | n/a (delegates to its tools) |
@@ -330,6 +332,15 @@ wrong-major build is a named tool error and the rest of the session still works.
 downloads are artifacts under `.styx/out/`, never image bytes in context, and no tool returns a
 cookie, `Set-Cookie`, `Authorization`, or storage value. Model
 [`docs/browser-and-proxy.md`](browser-and-proxy.md) §3.
+
+`proxy_*` is three strict tools over the session's capture (docs/browser-and-proxy.md §4.6):
+`proxy_history` and `proxy_exchange` render the capture's model-facing redacted view and never
+reach the bytes on disk, so no credential value is returned; `proxy_replay` goes through the
+running session's interception proxy, whose pinned-set check runs on top of the policy target
+`proxy_replay.url`. A proxy tool never starts the session: before the proxy starts,
+`proxy_history` returns an explicit empty result while `proxy_exchange` and `proxy_replay`
+return a named not-started error. A replay's receipt cites `capture-<n>.jsonl#<id>` and the new
+exchange records `replay_of`.
 
 The one exception is `exploit_plan_suggest`, which takes no parameters at all: its parameter
 object declares no properties, and the provider rejects that shape under strict mode (#51),
@@ -381,7 +392,7 @@ Nothing bypasses this order — MCP tools included.
 |---|---|---|
 | `coder` | fs + bash/code_exec + state | none |
 | `recon` | web_fetch + web_search + browser_* + bash + fs-read + state | scope-checked |
-| `exploit-dev` | exec + fs + web_fetch + browser_* + state | scope-checked, engagement-gated |
+| `exploit-dev` | exec + fs + web_fetch + browser_* + proxy_* + state | scope-checked, engagement-gated |
 | `log-triage` | fs-read + code_exec + state | none |
 
 "state" is `state_query` + `state_update` + `attack_path_suggest` + `exploit_plan_suggest`
@@ -395,8 +406,9 @@ it produced. All four also receive `api_spec_load`
 to read the API's own declaration.
 
 The six `browser_*` tools reach `recon` and `exploit-dev`, the two network-capable presets.
+The three `proxy_*` tools reach `exploit-dev` and `webapp` (docs/browser-and-proxy.md §6).
 `coder` and `log-triage` stay network-free, so a preset that declares no network carries no
-browser (docs/browser-and-proxy.md §6). `web_search` reaches `recon` and `webapp`, and
+browser or proxy (docs/browser-and-proxy.md §6). `web_search` reaches `recon` and `webapp`, and
 `roe.osint_allowed` gates it, not the preset (docs/web-search-and-osint.md §10).
 
 None receive `dispatch_subagent`. Presets are pack-agnostic (§8.5).
@@ -449,6 +461,11 @@ Every tool call resolves to exactly one verdict: **allow / prompt / deny**.
   only by an engagement scope match — never by the mode flag alone. Only `browser_navigate`
   carries a scope target (`url`'s host); the other five act on the page the model already read,
   so the rule table alone decides them. (docs/browser-and-proxy.md §6)
+- `proxy_replay` is `web_fetch`-shaped: a network capability that prompts in both modes,
+  widened only by an engagement scope match on its `url` host — never by the mode flag alone.
+  It is not exploit-class, so `exploit_allowed: false` does not gate replaying a captured
+  request. `proxy_history` / `proxy_exchange` are `state_query`-shaped: safe mode denies them
+  and engagement mode allows them, audited. (docs/browser-and-proxy.md §6)
 - `dispatch_subagent` is a second mode difference: **safe mode prompts it; engagement mode
   allows it, audited** (ADR-0016). Delegation carries no scope targets — its arguments are a
   role and a task — and every call the run makes is judged on its own. Safe mode keeps the

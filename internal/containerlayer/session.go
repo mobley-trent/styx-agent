@@ -446,6 +446,19 @@ func (s *Session) ProxyURL() string {
 // Capture is the session's capture stream, nil in safe mode.
 func (s *Session) Capture() *Capture { return s.capture }
 
+// Replay re-sends a captured exchange through the session's running
+// interception proxy (§4.6). It needs that started session and never starts
+// one: before the proxy starts there is no capture, so no id can exist.
+func (s *Session) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, error) {
+	s.mu.Lock()
+	proxy, capture, closed := s.proxy, s.capture, s.closed
+	s.mu.Unlock()
+	if closed || proxy == nil || capture == nil {
+		return ReplayResult{}, ErrProxyNotStarted
+	}
+	return proxy.Replay(ctx, req)
+}
+
 // DNSAddr is the harness resolver's address, empty when it is not running.
 func (s *Session) DNSAddr() string {
 	if s.dns == nil {

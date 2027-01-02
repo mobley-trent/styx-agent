@@ -227,6 +227,20 @@ func (m *Manager) Capture() *Capture {
 	return session.Capture()
 }
 
+// Replay re-sends a captured exchange through the running session's
+// interception proxy (§4.6). It never starts the session: before the proxy
+// starts there is no capture, so no id can exist, and a replay must not spend
+// the container start on a call that cannot succeed.
+func (m *Manager) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, error) {
+	m.mu.Lock()
+	session := m.session
+	m.mu.Unlock()
+	if session == nil {
+		return ReplayResult{}, ErrProxyNotStarted
+	}
+	return session.Replay(ctx, req)
+}
+
 // Info returns the started session's info, or an unavailable one before start.
 func (m *Manager) Info() SessionInfo {
 	m.mu.Lock()

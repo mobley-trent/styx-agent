@@ -17,6 +17,11 @@ import (
 // name resolves to an address outside the pins).
 var ErrNotAllowed = errors.New("containerlayer: destination is outside the pinned egress scope")
 
+// ErrProxyNotStarted is returned by a replay when the session's interception
+// proxy has not started: before the first exec there is no capture to resolve
+// an id against, and a proxy tool never starts the session (§4.6).
+var ErrProxyNotStarted = errors.New("containerlayer: the interception proxy has not started in this session")
+
 // EgressProxy is the egress path for reach traffic (§5.2, §4.2): the session
 // container has no external network, and this proxy — running on the host, on
 // the session bridge's gateway — is its only way out. It resolves every
@@ -269,7 +274,9 @@ func (p *EgressProxy) Restart() error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), defaultProxyTimeout)
 		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
+		// Shutdown re-closes the listener this method already closed; an
+		// already-closed listener is teardown, not a failure (see Close).
+		if err := server.Shutdown(ctx); err != nil && !errors.Is(err, net.ErrClosed) {
 			return fmt.Errorf("containerlayer: restart egress proxy: %w", err)
 		}
 		if p.intercept != nil {
