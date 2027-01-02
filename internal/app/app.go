@@ -845,6 +845,12 @@ func (h *Harness) configure() error {
 	// prompts for them, and engagement scope widens an in-scope navigate
 	// (docs/browser-and-proxy.md §6).
 	baseTools = append(baseTools, browserTooling...)
+	// The three proxy tools are registered in both modes too: the rule table
+	// denies proxy_history and proxy_exchange in safe mode and prompts for
+	// proxy_replay, which engagement scope widens only for an in-scope url
+	// (docs/browser-and-proxy.md §6). They read and replay the session's
+	// capture and never start the session.
+	baseTools = append(baseTools, agent.ProxyTools(proxyToolsAdapter{container: container})...)
 
 	// The skill tool is exposed only for skills whose frontmatter carries
 	// model-invocation metadata (§8.4). No invocable skill means no tool.

@@ -12,6 +12,18 @@ file — is documented in [RELEASING.md](RELEASING.md).
 
 ### Added
 
+- The interception capture is exposed to the model through three strict tools: `proxy_history`
+  lists recent exchanges newest first with a `METHOD host path` glob filter and a bounded limit,
+  `proxy_exchange` reads one exchange in full, and `proxy_replay` re-sends a captured exchange
+  through the running proxy with optional method, `url`, `headers_json`, and body overrides.
+  `proxy_history` and `proxy_exchange` render the capture's existing redacted view and never
+  return a credential value, while the segment on disk keeps the real bytes so replay-as-captured
+  still authenticates; a replay's receipt cites `capture-<n>.jsonl#<id>` and records `replay_of`.
+  Safe mode denies the two capture reads and prompts for replay; engagement mode allows the reads,
+  allows an in-scope replay, prompts an out-of-scope one, and never treats replay as exploit-class.
+  No proxy tool starts the session: before the proxy starts, `proxy_history` returns an explicit
+  empty result and `proxy_exchange` / `proxy_replay` return a named not-started error. `proxy_*`
+  joins the `exploit-dev` preset beside `webapp`. (#184)
 - Proxy audit records are now non-verdict entries: lifecycle, CA creation and installation, and
   scope denials record `kind: "proxy"`, an `event`, mode, and isolation (including
   `degraded-isolation` for degraded sessions), with decision content only and no `verdict`,

@@ -180,7 +180,7 @@ var presets = []Preset{
 	{
 		Name:            "exploit-dev",
 		Description:     "Develop and validate exploitation against authorized in-scope targets. Engagement-gated, needs exploit_allowed.",
-		Tools:           append([]string{"bash", "code_exec", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch", "browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_download"}, stateTools...),
+		Tools:           append(append([]string{"bash", "code_exec", "read_file", "write_file", "edit_file", "glob", "grep", "web_fetch"}, append(agent.BrowserToolNames(), interceptProxyTools...)...), stateTools...),
 		MaxTurns:        DefaultMaxTurns,
 		Network:         NetworkScope,
 		EngagementGated: true,

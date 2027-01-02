@@ -183,6 +183,16 @@ func TestDefaultRules(t *testing.T) {
 		// (docs/api-spec-targets.md §8, ADR-0014).
 		{name: "safe: api_spec_load denies", mode: ModeSafe, tool: "api_spec_load", want: VerdictDeny},
 		{name: "engagement: api_spec_load allows", mode: ModeEngagement, tool: "api_spec_load", want: VerdictAllow},
+
+		// The capture-reading proxy tools are state_query-shaped: safe mode has
+		// no capture to read, and engagement mode allows them, audited
+		// (docs/browser-and-proxy.md §6).
+		{name: "safe: proxy_history denies", mode: ModeSafe, tool: "proxy_history", want: VerdictDeny},
+		{name: "engagement: proxy_history allows", mode: ModeEngagement, tool: "proxy_history", want: VerdictAllow},
+		{name: "safe: proxy_exchange denies", mode: ModeSafe, tool: "proxy_exchange", want: VerdictDeny},
+		{name: "engagement: proxy_exchange allows", mode: ModeEngagement, tool: "proxy_exchange", want: VerdictAllow},
+		{name: "safe: proxy_replay prompts", mode: ModeSafe, tool: "proxy_replay", want: VerdictPrompt},
+		{name: "engagement: proxy_replay prompts targetless", mode: ModeEngagement, tool: "proxy_replay", want: VerdictPrompt},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -242,6 +252,9 @@ func TestDefaultRules(t *testing.T) {
 // mode.
 func isStateTool(tool string) bool {
 	if tool == "state_query" || tool == "state_update" || tool == "attack_path_suggest" || tool == "exploit_plan_suggest" {
+		return true
+	}
+	if tool == "proxy_history" || tool == "proxy_exchange" {
 		return true
 	}
 	if tool == apispec.ToolName {

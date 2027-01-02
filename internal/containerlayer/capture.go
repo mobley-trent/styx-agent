@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -296,13 +297,74 @@ func (c *Capture) Get(id string) (Exchange, error) {
 // Exchanges returns every captured exchange, newest first, as the model-facing
 // view sees them — the shape proxy_history renders (§4.6, §9).
 func (c *Capture) Exchanges() []Exchange {
+	return c.History("", 0)
+}
+
+// MatchesFilter reports whether the exchange matches a proxy_history glob over
+// "METHOD host path" (§4.6): '*' matches any run of characters, '?' matches one
+// character, and an empty pattern matches every exchange.
+func (e Exchange) MatchesFilter(pattern string) bool {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return true
+	}
+	host := e.Host
+	path := ""
+	if u, err := url.Parse(e.URL); err == nil {
+		if host == "" {
+			host = u.Hostname()
+		}
+		path = u.EscapedPath()
+	}
+	if path == "" {
+		path = "/"
+	}
+	return matchExchangeGlob(pattern, e.Method+" "+host+" "+path)
+}
+
+// matchExchangeGlob matches pattern against text with '*' as any run of
+// characters and '?' as any single character.
+func matchExchangeGlob(pattern, text string) bool {
+	p, s := 0, 0
+	star, mark := -1, 0
+	for s < len(text) {
+		switch {
+		case p < len(pattern) && (pattern[p] == '?' || pattern[p] == text[s]):
+			p++
+			s++
+		case p < len(pattern) && pattern[p] == '*':
+			star, mark = p, s
+			p++
+		case star != -1:
+			p = star + 1
+			mark++
+			s = mark
+		default:
+			return false
+		}
+	}
+	for p < len(pattern) && pattern[p] == '*' {
+		p++
+	}
+	return p == len(pattern)
+}
+
+// History returns the redacted model-facing exchanges matching filter, newest
+// first, at most limit (limit <= 0 means every match). Matching is the
+// record's own query language — a glob over "METHOD host path" (§4.6).
+func (c *Capture) History(filter string, limit int) []Exchange {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := make([]Exchange, 0, len(c.ids))
 	for i := len(c.ids) - 1; i >= 0; i-- {
-		if ex, ok := c.index[c.ids[i]]; ok {
-			out = append(out, RedactExchange(ex))
+		if limit > 0 && len(out) >= limit {
+			break
 		}
+		ex, ok := c.index[c.ids[i]]
+		if !ok || !ex.MatchesFilter(filter) {
+			continue
+		}
+		out = append(out, RedactExchange(ex))
 	}
 	return out
 }

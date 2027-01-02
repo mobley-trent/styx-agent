@@ -303,9 +303,9 @@ model reads them through the filtered tools below rather than by re-reading the 
   already permitted; `exploit_allowed: false` is a gate on exploitation tooling, not on replaying
   a captured request. It stays destructive-free and is audited per call.
 - **Presets** (spec §5.4): `browser_*` to `recon` and `exploit-dev`; `proxy_*` to `exploit-dev`
-  only. `coder` and `log-triage` stay network-free, as they are today. The `webapp` specialist
-  preset inherits `browser_*` and `proxy_*` from `exploit-dev`'s row but is gated on an engagement
-  rather than on `exploit_allowed` ([`docs/specialist-subagents.md`](specialist-subagents.md) §2).
+  and `webapp`. `coder` and `log-triage` stay network-free, as they are today. The `webapp`
+  specialist preset carries `browser_*` and `proxy_*` but is gated on an engagement rather than on
+  `exploit_allowed` ([`docs/specialist-subagents.md`](specialist-subagents.md) §2).
 - **A non-interactive run can browse only in scope**, because every prompt there is a
   `no-operator` denial (ADR-0007). Nothing here widens a headless run.
 
@@ -375,7 +375,7 @@ instead).
 
 - **§5.1** — add the nine tools to the built-in tool table with their strict schemas, the
   `browser_navigate.url`/`proxy_replay.url` target source, and the host-prerequisite note.
-- **§5.4** — `browser_*` to `recon` and `exploit-dev`; `proxy_*` to `exploit-dev`.
+- **§5.4** — `browser_*` to `recon` and `exploit-dev`; `proxy_*` to `exploit-dev` and `webapp`.
 - **§6.1** — `browser_*` and `proxy_replay` as `web_fetch`-shaped prompt rules;
   `proxy_history` / `proxy_exchange` on the `stateAction` branch (deny in safe mode).
 - **§6.2** — the proxy as a scope enforcement point for non-tool traffic (403 + audit, never a

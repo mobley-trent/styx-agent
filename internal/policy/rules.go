@@ -151,6 +151,10 @@ func DefaultRules(mode Mode) *RuleTable {
 		// (docs/browser-and-proxy.md §6). Only browser_navigate carries a scope
 		// target; the action tools act on the page the model already read.
 		{Tool: "browser_*", Action: VerdictPrompt, Source: "default"},
+		// replay is web_fetch-shaped: a network capability that prompts in both
+		// modes, widened only by an engagement scope match on url's host — never
+		// by the mode flag alone (docs/browser-and-proxy.md §6).
+		{Tool: "proxy_replay", Action: VerdictPrompt, Source: "default"},
 		// Delegation authorizes nothing, so its verdict is mode-dependent: safe
 		// mode has no authorization at all and prompts, engagement mode allows
 		// and audits it (ADR-0016, docs/specialist-subagents.md §6.2). Every
@@ -183,6 +187,12 @@ func DefaultRules(mode Mode) *RuleTable {
 	rules = append(rules,
 		Rule{Tool: "state_query", Action: stateAction, Source: "default"},
 		Rule{Tool: "state_update", Action: stateAction, Source: "default"},
+		// The capture-reading proxy tools are state_query-shaped: they read a
+		// record that only exists inside an engagement and reach no network, so
+		// safe mode denies them and engagement allows them, audited
+		// (docs/browser-and-proxy.md §6).
+		Rule{Tool: "proxy_history", Action: stateAction, Source: "default"},
+		Rule{Tool: "proxy_exchange", Action: stateAction, Source: "default"},
 		Rule{Tool: "attack_path_suggest", Action: stateAction, Source: "default"},
 		Rule{Tool: "exploit_plan_suggest", Action: stateAction, Source: "default"},
 	)
