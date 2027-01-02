@@ -274,7 +274,9 @@ func (p *EgressProxy) Restart() error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), defaultProxyTimeout)
 		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
+		// Shutdown re-closes the listener this method already closed; an
+		// already-closed listener is teardown, not a failure (see Close).
+		if err := server.Shutdown(ctx); err != nil && !errors.Is(err, net.ErrClosed) {
 			return fmt.Errorf("containerlayer: restart egress proxy: %w", err)
 		}
 		if p.intercept != nil {
