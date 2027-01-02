@@ -18,7 +18,7 @@ engineering, and blue-team work, with harness-enforced dual-mode safety.
 The model is untrusted; the Go harness mediates everything: one policy
 engine, one agent loop, container-isolated execution.
 
-**Status:** pre-alpha (v0.3.0). The harness runs end to end: one hand-rolled
+**Status:** pre-alpha (v0.4.0). The harness runs end to end: one hand-rolled
 agent loop with a byte-stable system prompt and bounded turn and
 parallel-dispatch caps, and one policy engine as the allow/prompt/deny choke
 point, with an audit write on every call. It starts without a reachable model
@@ -30,19 +30,29 @@ file) stay fatal at startup. Built-in tools cover file manipulation
 exec (`bash`, `code_exec`), network fetch, plan approval, subagent dispatch,
 agent skills, engagement state (`state_query`, `state_update` over a
 schema-versioned store that lives outside the repo), six scanner parsers that
-write what they read through one audited pipeline, and the advisory
-`attack_path_suggest` / `exploit_plan_suggest`; external capabilities arrive
-through the same gate as per-project MCP servers, local or remote, becoming
-ordinary audited descriptors regardless of server-side strictness. Dual-mode safety is
-enforced by the harness: safe mode by default, engagement mode unlocked through
+write what they read through one audited pipeline, the advisory
+`attack_path_suggest` / `exploit_plan_suggest`, `api_spec_load`, `web_search`,
+the six `browser_*` tools behind the session proxy, and the interception-capture
+tools `proxy_history`, `proxy_exchange`, and `proxy_replay`; external
+capabilities arrive through the same gate as per-project MCP servers, local or
+remote, becoming ordinary audited descriptors regardless of server-side
+strictness, and a remote OAuth server gets a grant only through the
+operator-only `styx mcp auth <server>` command or the `/mcp` panel. Dual-mode
+safety is enforced by the harness: safe mode by default, engagement mode unlocked through
 the strict engagement gate (scope pins and rules of engagement, including the
 optional `roe.exploitation_autonomy: auto` dial that approves an in-scope
 exploit without a prompt); egress is either pinned to scope or visibly degraded
-isolation. The same harness runs unattended: `styx -n <task>` does one turn
-with no terminal and no operator, so every prompt becomes a denial, while
-`--out <dir>` writes a deterministic findings export (`vulnerabilities.json`,
-`.csv`, and SARIF) and `--fail-on <severity>` turns the run into a build
-verdict over a five-value exit-code space. The four built-in skill packs (coding,
+isolation. `providers:` endpoints and the `routing:` map declare each
+OpenAI-compatible model provider and the model each role uses, with explicit
+routing and never a silent fallback. The same harness runs unattended:
+`styx -n <task>` does one turn with no terminal and no operator, so every
+prompt becomes a denial, while `--max-budget <usd>` caps model spend,
+`--scope-mode diff` narrows a run to the targets a change declares, `--out
+<dir>` writes a deterministic findings export (`vulnerabilities.json`, `.csv`,
+and SARIF), and `--fail-on <severity>` turns the run into a build verdict over
+a five-value exit-code space. `styx view <session>` prints one session offline,
+including child runs, and `styx report` renders one engagement as a Markdown
+document. The four built-in skill packs (coding,
 red team, reverse engineering, blue team) and `SKILL.md` agent skills extend the
 workflow surface. The streaming TUI renders inline diffs with per-diff
 accept/reject and accept-all-rest-of-turn, keyboard-first permission cards,
@@ -138,9 +148,13 @@ means the server answered HTTP 401 or 403. styx does not start an authorization
 flow by itself: the state stays until a grant exists, and a call to that server
 returns a tool error with the same reason. `auth_failed` means styx could not
 assemble the credential, usually a `token_env` that names an unset variable.
-Neither state stops the session. styx cannot authorize a server today: the
-authorization command and the `/mcp` view land with the OAuth work, and until
-then a remote server that needs a grant stays `auth_required`.
+Neither state stops the session. An OAuth server gets a grant only through the
+operator action `styx mcp auth <server>` before the session, or the `/mcp`
+panel inside it; `styx mcp auth` with no server lists every configured server's
+transport, status, auth state, issuer, scopes, expiry, and token path, and
+`--revoke` deletes a stored grant. Grants live under
+`~/.local/share/styx/mcp/<project>/<server>/`, and token values never appear in
+the UI, lifecycle detail, audit trail, or tool results.
 
 A response larger than `max_response_bytes` cannot be read, so the tool result
 names the server, the key, the limit it hit, and the fix, instead of failing with
@@ -168,7 +182,12 @@ comment. Headlines:
 - `internal/findingsexport` — the deterministic findings export (JSON/CSV/SARIF)
 - `internal/sandbox` — the pinned, signature-verified sandbox image and its trust cache
 - `internal/containerlayer` — the only package touching the host network stack
+- `internal/browser` — the pinned Chromium driver behind the session proxy
 - `internal/mcpclient` — MCP servers over stdio and streamable HTTP: discovery, calls, lifecycle
+- `internal/mcpauth` — operator-only MCP OAuth grants, refresh, and revocation
+- `internal/budget` — the pure `--max-budget` spend check
+- `internal/diffscope` — the pure `--scope-mode diff` target narrowing
+- `internal/transcript` — the shared transcript renderer behind the TUI and `styx view`
 - `internal/tui` — the Bubble Tea program: stream, status bar, prompt cards, blocks
 - `internal/sessions` — append-only session JSONL store and resume
 - `internal/memory` — `STYX.md` project memory
